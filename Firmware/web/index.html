@@ -1,0 +1,556 @@
+<!--
+Yet Another Internet Radio
+Copyright (C) 2026 Torsten Brischalle
+Date: 2026-12-18
+SPDX-License-Identifier: GPL-3.0-only
+
+This program is free software. You can redistribute it and/or modify
+it under the terms of the GNU General Public License, version 3,
+as published by the Free Software Foundation.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
+-->
+
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Internet Radio</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        font:
+          16px/1.45 system-ui,
+          sans-serif;
+        color: #142f30;
+        background: #f4f4ef;
+        --accent: #bb4620;
+        --edge: #dce1db;
+      }
+      body {
+        margin: 0;
+      }
+      main,
+      header > div {
+        max-width: 880px;
+        margin: auto;
+        padding: 0 24px;
+      }
+      header {
+        background: #113535;
+        color: white;
+      }
+      header > div,
+      .row,
+      .heading,
+      footer,
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header > div {
+        height: 80px;
+        justify-content: space-between;
+      }
+      .brand {
+        font-size: 20px;
+        letter-spacing: -0.7px;
+        font-weight: 700;
+      }
+      svg {
+        display: block;
+        flex-shrink: 0;
+      }
+      select,
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        border: 1px solid var(--edge);
+        background: white;
+        border-radius: 9px;
+        padding: 11px 15px;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      select {
+        color: white;
+        background: #214646;
+        border-color: #487070;
+        padding: 8px;
+        font-size: 14px;
+      }
+      button {
+        font-weight: 600;
+        line-height: 1.3;
+      }
+      button:hover:enabled {
+        background: #e8eeea;
+      }
+      button:disabled,
+      select:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+      .primary {
+        color: white;
+        background: var(--accent);
+        border-color: transparent;
+      }
+      .primary:hover:enabled {
+        background: #9e3816;
+      }
+      .heading {
+        justify-content: space-between;
+        margin: 44px 0 20px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(26px, 5vw, 36px);
+        letter-spacing: -1.3px;
+      }
+      #count,
+      small,
+      p {
+        color: #536766;
+      }
+      #count {
+        font-variant-numeric: tabular-nums;
+        font-size: 14px;
+      }
+      #list {
+        border: 1px solid var(--edge);
+        border-radius: 16px;
+        background: white;
+        overflow: hidden;
+      }
+      .row {
+        padding: 18px 20px;
+        gap: 6px;
+      }
+      .row + .row {
+        border-top: 1px solid var(--edge);
+      }
+      .number {
+        font-variant-numeric: tabular-nums;
+        color: #667978;
+        width: 34px;
+      }
+      .info {
+        flex: 1;
+        min-width: 0;
+        margin-right: 8px;
+      }
+      .info > * {
+        display: block;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .icon {
+        padding: 10px;
+        border-color: transparent;
+      }
+      .danger {
+        color: #ad381c;
+      }
+      #empty {
+        text-align: center;
+        padding: 56px 20px;
+      }
+      #empty svg {
+        margin: 0 auto 20px;
+        color: var(--accent);
+      }
+      #empty p {
+        margin: 6px 0 22px;
+      }
+      #empty h2 {
+        font-size: 21px;
+      }
+      footer {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        margin: 18px 0;
+      }
+      #status {
+        font-size: 14px;
+        min-height: 21px;
+      }
+      #status.error {
+        color: #a72d0c;
+      }
+      a {
+        color: inherit;
+      }
+      dialog {
+        border: none;
+        border-radius: 18px;
+        color: inherit;
+        max-width: min(460px, 94%);
+        width: 100%;
+        padding: 26px;
+      }
+      dialog::backdrop {
+        background: #09242588;
+      }
+      label {
+        display: block;
+        margin: 20px 0 6px;
+        font-weight: 600;
+      }
+      input {
+        width: 100%;
+      }
+      dialog footer {
+        margin: 28px 0 0;
+        justify-content: flex-end;
+      }
+      @media (max-width: 560px) {
+        main,
+        header > div {
+          padding: 0 14px;
+        }
+        header > div {
+          height: 64px;
+        }
+        .heading {
+          margin-top: 24px;
+        }
+        .row {
+          display: grid;
+          grid-template-columns: 26px 1fr repeat(3, auto);
+          gap: 2px;
+          padding: 12px;
+        }
+        .info {
+          grid-column: 2/-1;
+        }
+        .row .icon:first-of-type {
+          justify-self: end;
+          grid-column: 2;
+        }
+        .icon {
+          padding: 12px;
+        }
+        .heading button {
+          font-size: 14px;
+          padding: 10px;
+        }
+        .brand {
+          font-size: 18px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <div class="brand">
+          <svg
+            width="32"
+            height="32"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="#ff9669"
+            stroke-width="3"
+            stroke-linecap="round"
+          >
+            <path d="M3 14v4m6-10v16M16 3v26m7-19v12m6-8v4" />
+          </svg>
+          Internet Radio
+        </div>
+        <select id="lang" aria-label="Sprache / Language" disabled>
+          <option value="de">Deutsch</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+    </header>
+    <main>
+      <div class="heading">
+        <div>
+          <h1 data-t="list"></h1>
+          <div id="count"></div>
+        </div>
+        <button id="add" class="primary" data-t="add" disabled></button>
+      </div>
+      <section id="list"></section>
+      <footer>
+        <p role="status" id="status"></p>
+        <button id="save" class="primary" data-t="save" disabled></button>
+      </footer>
+    </main>
+    <dialog id="editor">
+      <form id="form">
+        <h2 id="caption"></h2>
+        <label for="name" data-t="name"></label>
+        <input id="name" required maxlength="64" autocomplete="off" />
+        <label for="url">Stream-URL</label>
+        <input
+          id="url"
+          type="url"
+          required
+          pattern="https?://.+"
+          maxlength="384"
+          placeholder="http://…"
+          autocomplete="off"
+        />
+        <footer>
+          <button type="button" id="cancel" data-t="cancel"></button>
+          <button class="primary" data-t="apply"></button>
+        </footer>
+      </form>
+    </dialog>
+    <script>
+      "use strict";
+
+      /** Look up an element by its HTML id. */
+      const byId = (id) => document.getElementById(id);
+      const words = {
+        de: {
+          list: "Senderliste",
+          add: "+ Sender",
+          save: "Speichern",
+          name: "Sendername",
+          cancel: "Abbrechen",
+          apply: "Übernehmen",
+          edit: "Sender bearbeiten",
+          create: "Sender hinzufügen",
+          empty: "Noch keine Sender",
+          hint: "Füge deinen ersten MP3-Stream hinzu.",
+          unit: "Sender",
+          up: "Nach oben",
+          down: "Nach unten",
+          remove: "Entfernen",
+          ask: "Diesen Sender entfernen?",
+          error: "Fehler beim Laden oder Speichern. Bitte erneut versuchen.",
+          dirty: "Ungespeicherte Änderungen",
+          ok: "Gespeichert",
+          invalid: "Name bis 64 Byte, HTTP(S)-Adresse bis 384 Byte.",
+        },
+        en: {
+          list: "Stations",
+          add: "+ Station",
+          save: "Save",
+          name: "Station name",
+          cancel: "Cancel",
+          apply: "Apply",
+          edit: "Edit station",
+          create: "Add station",
+          empty: "No stations yet",
+          hint: "Add your first MP3 stream.",
+          unit: "stations",
+          up: "Move up",
+          down: "Move down",
+          remove: "Remove",
+          ask: "Remove this station?",
+          error: "Could not load or save. Please try again.",
+          dirty: "Unsaved changes",
+          ok: "Saved",
+          invalid: "Name up to 64 bytes, HTTP(S) URL up to 384 bytes.",
+        },
+      };
+      const paths = {
+        up: "M5 15l7-7 7 7",
+        down: "M5 9l7 7 7-7",
+        edit: "M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4",
+        remove: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+      };
+      let lang = "de";
+      let rows = [];
+      let editing = -1;
+      let ready = false;
+      let busy = false;
+      let dirty = false;
+
+      /** Look up a message in the active UI language. */
+      const translate = (key) => words[lang][key];
+
+      /** Set or clear the localized status message below the list. */
+      function showStatus(key = "", error = false) {
+        byId("status").textContent = key ? translate(key) : "";
+        byId("status").className = error ? "error" : "";
+      }
+
+      /** Refresh the labels, station rows and enabled controls from the editor state. */
+      function render() {
+        document.documentElement.lang = lang;
+        byId("lang").value = lang;
+        document
+          .querySelectorAll("[data-t]")
+          .forEach((x) => (x.textContent = translate(x.dataset.t)));
+        byId("count").textContent = rows.length + " / 50 " + translate("unit");
+        byId("add").disabled = !ready || busy || rows.length >= 50;
+        byId("lang").disabled = !ready || busy;
+        byId("save").disabled = !dirty || busy;
+        byId("list").replaceChildren();
+        if (!rows.length && ready) {
+          byId("list").innerHTML =
+            '<div id="empty">' +
+            '<svg width="74" height="60" viewBox="0 0 74 60" fill="none" ' +
+            'stroke="currentColor" stroke-width="3" stroke-linecap="round">' +
+            '<rect x="4" y="17" width="66" height="40" rx="8"/>' +
+            '<path d="M12 17L55 3M41 30h19M41 39h10"/>' +
+            '<circle cx="23" cy="37" r="10"/></svg>' +
+            "<h2></h2><p></p><button></button></div>";
+          byId("empty").children[1].textContent = translate("empty");
+          byId("empty").children[2].textContent = translate("hint");
+          const addButton = byId("empty").lastChild;
+          addButton.textContent = translate("create");
+          addButton.onclick = () => openEditor(-1);
+          addButton.disabled = busy;
+        }
+
+        // Build one row per station. Use textContent for the name and URL.
+        rows.forEach(([name, url], index) => {
+          const row = document.createElement("div");
+          row.className = "row";
+          row.innerHTML =
+            '<span class="number"></span><div class="info"><strong></strong><small></small></div>';
+          row.firstChild.textContent = String(index + 1).padStart(2, "0");
+          row.querySelector("strong").textContent = name;
+          row.querySelector("small").textContent = url;
+          for (const action of Object.keys(paths)) {
+            const button = document.createElement("button");
+            button.className = "icon" + (action === "remove" ? " danger" : "");
+            button.title = translate(action);
+            button.setAttribute("aria-label", translate(action) + " · " + name);
+            button.innerHTML =
+              '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" ' +
+              'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ' +
+              'stroke-linejoin="round"><path d="' +
+              paths[action] +
+              '"/></svg>';
+            button.disabled =
+              busy ||
+              (action === "up" && !index) ||
+              (action === "down" && index === rows.length - 1);
+            // Apply the selected edit, remove or move action to this row.
+            button.onclick = () => {
+              if (action === "edit") {
+                return openEditor(index);
+              }
+              if (action === "remove") {
+                if (!confirm(translate("ask"))) {
+                  return;
+                }
+                rows.splice(index, 1);
+              } else {
+                const destination = index + (action === "up" ? -1 : 1);
+                [rows[index], rows[destination]] = [rows[destination], rows[index]];
+              }
+              changed();
+            };
+            row.append(button);
+          }
+          byId("list").append(row);
+        });
+      }
+
+      /** Mark the local list as unsaved and refresh the editor. */
+      function changed() {
+        dirty = true;
+        render();
+        showStatus("dirty");
+      }
+
+      /** Open the editor for row i, or for a new station when i is negative. */
+      function openEditor(i) {
+        editing = i;
+        byId("caption").textContent = translate(i < 0 ? "create" : "edit");
+        [byId("name").value, byId("url").value] = rows[i] || ["", ""];
+        byId("editor").showModal();
+        byId("name").focus();
+      }
+
+      // Open or dismiss the dialog without writing to flash.
+      byId("add").onclick = () => openEditor(-1);
+      byId("cancel").onclick = () => byId("editor").close();
+
+      // Validate the form and apply it to the local station list.
+      byId("form").onsubmit = (e) => {
+        e.preventDefault();
+        const name = byId("name").value.trim();
+        const url = byId("url").value.trim();
+        // The firmware limits field sizes in UTF-8 bytes.
+        const utf8Length = (s) => new TextEncoder().encode(s).length;
+        if (
+          !name ||
+          utf8Length(name) > 64 ||
+          utf8Length(url) > 384 ||
+          /[\t\n\r]/.test(name) ||
+          /\s/.test(url)
+        ) {
+          return alert(translate("invalid"));
+        }
+        rows[editing < 0 ? rows.length : editing] = [name, url];
+        byId("editor").close();
+        changed();
+      };
+
+      /** Save the list or language through the radio and show the result. */
+      async function post(path, body = "") {
+        busy = true;
+        render();
+        try {
+          const res = await fetch(path, { method: "POST", headers: { "X-Radio": "1" }, body });
+          if (!res.ok) {
+            throw Error();
+          }
+          if (path === "/stations") {
+            dirty = false;
+          } else {
+            lang = path.slice(1);
+          }
+          showStatus(dirty ? "dirty" : "ok");
+        } catch {
+          showStatus("error", true);
+        } finally {
+          busy = false;
+          render();
+        }
+      }
+
+      // Send one tab-separated line per station, or the selected language.
+      byId("save").onclick = () => post("/stations", rows.map((r) => r.join("\t") + "\n").join(""));
+      byId("lang").onchange = (e) => post("/" + e.target.value);
+
+      // Ask before leaving the page with unsaved edits.
+      window.onbeforeunload = (e) => {
+        if (dirty) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      };
+      render();
+      // Load the saved list and UI language from the radio at page startup.
+      fetch("/stations")
+        .then(async (res) => {
+          if (!res.ok) {
+            throw Error();
+          }
+          lang = res.headers.get("Content-Language") === "en" ? "en" : "de";
+          rows = (await res.text())
+            .split("\n")
+            .filter(Boolean)
+            .map((s) => s.split("\t"));
+          ready = true;
+          render();
+        })
+        .catch(() => showStatus("error", true));
+    </script>
+  </body>
+</html>

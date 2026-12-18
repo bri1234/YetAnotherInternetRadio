@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "InternetRadio")(type "KiCad")(uri "${KIPRJMOD}/InternetRadio.kicad_sym")(options "")(descr "Internet radio modules"))
+)
