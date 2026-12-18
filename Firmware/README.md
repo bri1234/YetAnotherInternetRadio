@@ -13,13 +13,6 @@ We use **C++ with the Arduino Core for ESP8266** to access the Wi-Fi, audio
 decoding and I²S libraries directly. We keep the code mostly procedural,
 avoid complex class hierarchies and write short comments in English.
 
-| Alternative | Trade-offs for this project |
-|---|---|
-| C | Efficient and close to the hardware, but integrating C++ libraries takes extra work. |
-| MicroPython | Easy to write, but the interpreter leaves less memory and CPU time for audio playback. |
-| Lua | Simple scripting language with a limited choice of audio libraries for the ESP8266. |
-| Rust | Efficient and memory-safe, but integrating the selected libraries would take more work. |
-
 | Component | Implementation |
 |---|---|
 | Development environment | VS Code with PlatformIO and [PlatformIO Core](https://docs.platformio.org/en/latest/core/userguide/cmd_run.html) for builds |
