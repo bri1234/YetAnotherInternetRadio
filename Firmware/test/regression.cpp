@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "audio.h"
+#include "stream.h"
+#include "network.h"
+#include "recovery.h"
+#include <lwip/tcp.h>
+#include "stations.h"
+#include "webserver.h"
+#include <cmath>
+
+uint32_t wifiDrops;
+bool networkReady() {
+    deliverStream();
+    return true;
+}
+
+using std::string;
+
+void acceptRequest(const string &request) {
+    web = {request, "", true};
+    pending = true;
+    webserverLoop();
+    assert(!pending);
+}
+
+void request(const string &data, int code) {
+    acceptRequest(data);
+    for (int i = 0; web.live && i < 300; ++i)
+        webserverLoop();
+    assert(!web.live);
+    assert(web.output.find("HTTP/1.1 " + std::to_string(code) + " ") == 0);
+}
+
+string post(const string &rows) {
+    return "POST /stations HTTP/1.1\r\nX-Radio: 1\r\nContent-Length: " +
+           std::to_string(rows.size()) + "\r\n\r\n" + rows;
+}
+
+void storageTests() {
+    LittleFS.formatOK = false;
+    stationsBegin();
+    assert(!storageOK && LittleFS.attempts == 3 && LittleFS.formats == 1 && now == 1000);
+    LittleFS = {};
+    LittleFS.failures = 4;
+    stationsBegin();
+    assert(!storageOK && LittleFS.attempts == 4 && LittleFS.formats == 1);
+    LittleFS = {};
+    LittleFS.files[ListPath] = "Old\thttp://old\n";
+    stationsBegin([] { assert(LittleFS.attempts == 3 && LittleFS.formats == 0); });
+    assert(storageOK && LittleFS.formats == 1 && LittleFS.attempts == 4);
+    assert(!LittleFS.exists(ListPath) && now == 3000);
+    webBegin();
+    const string a = "A\thttp://a:8000/radio\n", b = "B\thttp://b\n";
+    const string get = "GET /stations HTTP/1.1\r\n\r\n";
+    request(post(a), 204);
+    LittleFS.failures = 2;
+    LittleFS.attempts = 0;
+    stationsBegin();
+    assert(LittleFS.attempts == 3 && now == 4000);
+    assert(LittleFS.formats == 1 && stationCount == 1);
+    request(post("bad\n"), 400);
+    LittleFS.corrupt = true;
+    request(post(b), 500);
+    LittleFS.corrupt = false;
+    assert(LittleFS.files[ListPath] == a);
+    LittleFS.failInstall = true;
+    request(post(b), 500);
+    LittleFS.failInstall = false;
+    stationsBegin();
+    assert(listState == ListState::Backup && stationCount == 1);
+    request(get, 200);
+    assert(web.output.find("X-Radio-Backup: 1") != string::npos &&
+           web.output.find(a) != string::npos);
+    request(post(b), 204);
+    LittleFS.files[ListPath].pop_back();
+    stationsBegin();
+    assert(listState == ListState::Backup && string(station.name) == "A");
+    LittleFS.files["/stations.bak"] = "bad";
+    stationsBegin();
+    assert(storageOK && listState == ListState::Damaged && stationCount == 0);
+    request(get, 204);
+    string rows;
+    for (int i = 0; i < 50; ++i)
+        rows += string(64, 'n') + "\thttp://" + string(377, 'x') + "\n";
+    request(post(rows), 204);
+    assert(stationCount == 50);
+    request(post(rows + a), 400);
+    request(post(""), 204);
+    stationsBegin();
+    assert(stationCount == 0 && listState == ListState::Normal);
+    request(post(a), 204);
+    request(get, 200);
+    assert(web.output.find(a) != string::npos);
+    request("GET / HTTP/1.1\r\n" + string(4100, 'X') + "\r\n\r\n", 431);
+    acceptRequest("GET / HTTP/1.1\r\n");
+    for (int i = 0; i < 4; i++) {
+        web.input += "x";
+        webserverLoop();
+        now += 1000;
+    }
+    assert(!web.live);
+    acceptRequest(post(a).substr(0, post(a).size() - a.size()));
+    for (int i = 0; i < 5; i++) {
+        web.input += "x";
+        webserverLoop();
+        now += 4000;
+    }
+    assert(!web.live && LittleFS.files[ListPath] == a);
+}
+
+void connectRadio() {
+    streamSocket = {};
+    audioSelect();
+    now += 299;
+    audioLoop();
+    assert(streamSocket.output.empty());
+    ++now;
+    audioLoop();
+    audioLoop();
+    assert(streamSocket.output.find("Icy-MetaData") == string::npos);
+    assert(streamSocket.output.find("GET /radio HTTP/1.0\r\nHost: a:8000\r\n") == 0);
+}
+
+void audioTests() {
+    RetryDelay delay;
+    for (unsigned expected : {5000, 10000, 20000, 40000, 60000, 60000})
+        assert(delay.next() == expected);
+    delay.reset();
+    assert(delay.next() == 5000);
+    now = UINT32_MAX - 2000;
+    connectRadio();
+    for (int i = 0; i < 6; i++) {
+        streamSocket.input = "x";
+        audioLoop();
+        now += 2000;
+    }
+    assert(playback == Playback::Retry && string(audioStats.lastError) == "headers");
+    connectRadio();
+    now += 9001;
+    audioLoop();
+    assert(playback == Playback::Retry && string(audioStats.lastError) == "offline");
+    connectRadio();
+    streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
+    for (int i = 0; i <= 15000; ++i) {
+        streamSocket.input.append(16, 'A');
+        audioLoop();
+        ++now;
+    }
+    assert(underruns > 0 && playback == Playback::Retry &&
+           string(audioStats.lastError) == "frames");
+    connectRadio();
+    streamSocket.input = "HTTP/1.1 302 Found\r\nLocation: /other\r\n\r\n";
+    audioLoop();
+    audioLoop();
+    audioLoop();
+    assert(streamSocket.output.find("GET /other ") != string::npos);
+    streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
+    for (int i = 0; i < 30; i++)
+        streamSocket.input += "\xff\xfb\x94" + string(381, 'A');
+    for (int i = 0; i < 30; i++)
+        audioLoop();
+    assert(playback == Playback::Playing);
+    dmaLow = false;
+    audioLoop();
+    request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("rate_hz=44100") != string::npos);
+    assert(web.output.find("dma_low=1 after_decode=1 max_decode_us=11000") != string::npos);
+    assert(web.output.find("capacity=8192 ") != string::npos);
+    assert(web.output.find("pre_checked=0 ") == string::npos);
+    assert(web.output.find("pre_bad=0 ") != string::npos);
+    assert(web.output.find("ring_changes=0") != string::npos);
+    assert(web.output.find("wifi_max_us=") != string::npos);
+    assert(web.output.find("dma_bytes=8192 ") != string::npos);
+    for (int i = 0; i < 35; i++)
+        audioLoop();
+    assert(playback == Playback::Buffering);
+    for (int i = 0; i < 10; i++) {
+        now += 1000;
+        streamSocket.input = "x";
+        audioLoop();
+    }
+    assert(playback == Playback::Retry && string(audioStats.lastError) == "frames");
+    connectRadio();
+    streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
+    for (int i = 0; i < 24; ++i)
+        streamSocket.input += (i == 1 ? "BAD" : "\xff\xfb\x94") + string(381, 'A');
+    for (int i = 0; i < 12; ++i) audioLoop();
+    request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("pre_bad=1 pre_last=384") != string::npos);
+    audioSelect();
+}
+
+void rawStreamTests() {
+    connectRadio();
+    streamSocket.input = "HTTP/1.1 302 Found\r\nLocation: https://b/live\r\n\r\n";
+    audioLoop();
+    streamSocket.output.clear();
+    audioLoop();
+    assert(playback == Playback::SecureError && streamSocket.output.empty());
+    strcpy(station.url, "https://a/");
+    audioSelect();
+    now += 300;
+    audioLoop();
+    now += 60000;
+    audioLoop();
+    assert(playback == Playback::SecureError && streamSocket.output.empty());
+    assert(string(audioStats.lastError) == "https_todo");
+
+    strcpy(station.url, "http://a:8000/radio");
+    audioSelect();
+    deferHandshake = true;
+    now += 300;
+    audioLoop();
+    audioLoop();
+    now += 2500;
+    audioLoop();
+    assert(playback == Playback::Retry && string(audioStats.lastError) == "tcp_timeout");
+    assert(!mockPcb.recv);
+    deferHandshake = false;
+
+    connectRadio();
+    streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n" + string(9000, 'x');
+    audioLoop();
+    assert(mockPcb.outstanding == 5840 - 384);
+    audioLoop();
+    assert(mockPcb.outstanding == 5840 - 1460);
+    auto failed = mockPcb.error;
+    void *arg = mockPcb.arg;
+    mockPcb = {};
+    failed(arg, -2);
+    audioLoop();
+    assert(playback == Playback::Retry && string(audioStats.lastError) == "tcp");
+    audioSelect();
+}
+
+void channelTests() {
+    request("POST /audio-test/left HTTP/1.1\r\n\r\n", 403);
+    assert(!channelTestActive());
+    const string status = "GET /audio-test HTTP/1.1\r\n\r\n";
+    const string headers = " HTTP/1.1\r\nX-Radio: 1\r\nContent-Length: 0\r\n\r\n";
+    static unsigned accepted, channel, space;
+    AudioOutputI2S::acceptSample = [](int16_t *pair) {
+        if (!space) {
+            return false;
+        }
+        --space;
+        assert(pair[1 - channel] == 0);
+        const double seconds = accepted / 48000.0;
+        double expected = 0;
+        for (int i = 0; i < 3; ++i) {
+            const double time = seconds - (0.2 + 0.8 * i);
+            if (time >= 0 && time < 0.6) {
+                expected = 3276.7 * std::sin(2 * M_PI * (500 << i) * time);
+            }
+        }
+        assert(std::abs(pair[channel] - expected) < 1);
+        ++accepted;
+        return true;
+    };
+    muted = true;
+    for (channel = 0; channel < 2; ++channel) {
+        const string side = channel ? "right" : "left";
+        const string start = "POST /audio-test/" + side + headers;
+        request(start, 204);
+        request(start, 409);
+        request(status, 204);
+        assert(web.output.find("X-Radio-Channel: " + side + "\r\n") != string::npos);
+        assert(AudioOutputI2S::rate == 48000);
+        accepted = 0;
+        for (int i = 0; channelTestActive() && i < 3000; ++i) {
+            space = 53;
+            audioLoop();
+        }
+        assert(accepted == 124800 && muted && playback == Playback::Idle);
+        request(status, 204);
+        assert(web.output.find("X-Radio-Channel") == string::npos);
+        streamSocket = {};
+        now += 300;
+        audioLoop();
+        audioLoop();
+        assert(streamSocket.output.find("Icy-MetaData") == string::npos);
+    assert(streamSocket.output.find("GET /radio ") == 0);
+    }
+    muted = false;
+    AudioOutputI2S::acceptSample = nullptr;
+}
+
+void localTest() {
+    const string start = "POST /audio-test/mp3 HTTP/1.1\r\nX-Radio: 1\r\nContent-Length: 0\r\n\r\n";
+    ESP.heap = 12000;
+    muted = true;
+    request(start, 204);
+    assert(playback == Playback::TestMp3);
+    request(start, 409);
+    request("GET /audio-test HTTP/1.1\r\n\r\n", 204);
+    assert(web.output.find("X-Radio-Channel: mp3") != string::npos);
+    for (int i = 0; i < 100; ++i)
+        audioLoop();
+    request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("avg_decode_us=11000") != string::npos);
+    assert(web.output.find("local_mp3=1") != string::npos);
+    now += 8000;
+    audioLoop();
+    assert(playback == Playback::Idle && muted);
+    request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("test_frames=100 test_errors=0 test_empty=0 test_dma_bytes=8192") != string::npos);
+}
+
+void receptionTests() {
+    assert(wifiLevel(false, -45) == 0 && wifiLevel(true, -95) == 0);
+    assert(wifiLevel(true, -72) == 4 && wifiLevel(true, -50) == 9);
+    assert(wifiLevel(true, -30) == 9 && wifiLevel(true, 0) == 0);
+    uint8_t bytes[7], result[7];
+    Mp3Ring ring;
+    ring.begin(bytes, sizeof(bytes));
+    for (int i = 0; i < 5; ++i) ring.put(i);
+    ring.drop(3);
+    size_t count = 1460;
+    auto *dest = ring.writeSpan(count);
+    assert(count == 2);
+    memcpy(dest, "ab", count);
+    ring.commit(count);
+    count = 1460;
+    dest = ring.writeSpan(count);
+    assert(count == 3);
+    memcpy(dest, "cde", count);
+    ring.commit(count);
+    ring.peek(result, sizeof(result));
+    assert(result[0] == 3 && result[1] == 4 && !memcmp(result + 2, "abcde", 5));
+}
+
+void streamTests() {
+    const string get = "GET /stream-tests HTTP/1.1\r\n\r\n";
+    const string post = "POST /stream-test/";
+    const string auth = " HTTP/1.1\r\nX-Radio: 1\r\nContent-Length: 0\r\n\r\n";
+    const string frame = "\xff\xfb\x94" + string(381, 'A');
+    request(post + "1 HTTP/1.1\r\n\r\n", 403);
+    request(post + "5" + auth, 404);
+    request(get, 200);
+    ESP.heap = 30000;
+    strcpy(station.url, "http://a:8000/radio");
+    const auto initial = measurements.frames;
+    for (unsigned mode = 1; mode <= 4; ++mode) {
+        streamSocket = {};
+        request(post + std::to_string(mode) + auth, 204);
+        request(post + "1" + auth, 409);
+        request("POST /audio-test/mp3" + auth, 409);
+        now += 300;
+        audioLoop();
+        audioLoop();
+        streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
+        audioLoop();
+        const auto start = now;
+        for (unsigned i = 0; i < 1250; ++i) {
+            now = start + i * 24;
+            streamSocket.input += frame;
+            audioLoop();
+        }
+        now = start + 30000;
+        audioLoop();
+        assert(playback == Playback::Idle && activeStreamTest() == StreamTest::Off);
+        request(get, 200);
+        const auto pos = web.output.find("mode=" + std::to_string(mode) + " state=3 ");
+        assert(pos != string::npos);
+        const string line = web.output.substr(pos, web.output.find('\n', pos) - pos);
+        assert(line.find("ms=30000") != string::npos);
+        if (mode == 1) {
+            assert(initial == measurements.frames);
+            assert(line.find("bytes=480000") != string::npos);
+            assert(line.find("dma=0 frames=0 errors=0") != string::npos);
+            assert(line.find("checked=0 ") == string::npos && line.find("bad=0 ") != string::npos);
+        } else {
+            assert(line.find(mode == 3 ? "dma=4096 " : "dma=8192 ") != string::npos);
+            assert(line.find("frames=0 ") == string::npos);
+        }
+    }
+    request(post + "1" + auth, 204);
+    audioSelect();
+    request(get, 200);
+    assert(web.output.find("mode=1 state=4") != string::npos);
+    request(post + "2" + auth, 204);
+    now += 300;
+    streamSocket = {};
+    audioLoop();
+    audioLoop();
+    streamSocket.input = "HTTP/1.1 404 Error\r\n\r\n";
+    audioLoop();
+    assert(activeStreamTest() == StreamTest::Off && playback == Playback::Retry);
+    request(get, 200);
+    assert(web.output.find("mode=2 state=5") != string::npos);
+    audioSelect();
+}
+
+void startupTests() {
+    for (pressed = 0; pressed < 8; ++pressed) {
+        StartMode expected = pressed == 3 ? StartMode::Portal :
+                             pressed == 2 ? StartMode::TestTone : StartMode::Normal;
+        assert(buttonsBegin() == expected);
+    }
+    pressed = 0;
+    now = 0;
+}
+
+int main() {
+    startupTests();
+    receptionTests();
+    storageTests();
+    channelTests();
+    audioTests();
+    rawStreamTests();
+    localTest();
+    streamTests();
+    puts("Storage, HTTP and playback recovery tests passed.");
+}

@@ -21,6 +21,9 @@ enum class Playback {
     Connecting,
     Buffering,
     Playing,
+    TestLeft,
+    TestRight,
+    TestMp3,
     Retry,
     Memory,
     SecureError
@@ -31,8 +34,46 @@ extern bool muted;
 extern char title[161];
 extern uint32_t underruns;
 extern size_t lowWater;
+struct AudioStats {
+    uint32_t retries, decodeErrors, dnsMs, connectMs;
+    const __FlashStringHelper *lastError;
+};
+extern AudioStats audioStats;
+
+/// Cumulative measurements from MP3 playback, sampled by GET /diagnose.
+struct AudioMeasurements {
+    uint32_t rate, frames, pairs, syncSkips, lastMadError;
+    uint32_t maxDecodeUs, maxBlockGapUs, dmaLow, dmaAfterDecode;
+    uint32_t delta, swappedDelta, loopPct;
+    uint32_t wifiMaxUs, displayMaxUs, webMaxUs, tcpMaxUs;
+};
+extern AudioMeasurements measurements;
+int describeStream(char *dest, size_t capacity);
 /// Stop the current stream so the next audio pass opens the selected station.
 void audioSelect();
 
 /// Advance connection, buffering, decoding and I²S output by one pass.
 void audioLoop();
+
+/// Emit alternating network and decoder statistics without waiting for the UART.
+void reportPlayback();
+
+/// Start the standalone I²S output test at the MDR JUMP sample rate.
+bool testToneBegin();
+
+/// Feed the sine wave to the same stereo output used by the decoder.
+void testToneLoop();
+
+/// Play direct channel tones or a local MP3 through the normal decoder.
+bool startChannelTest(Playback channel);
+
+inline bool channelTestActive() {
+    return playback == Playback::TestLeft || playback == Playback::TestRight ||
+           playback == Playback::TestMp3;
+}
+
+enum class StreamTest : uint8_t { Off, Network, Standard, Small, Yield };
+StreamTest activeStreamTest();
+bool startStreamTest(StreamTest mode);
+int describeTests(char *dest, size_t capacity);
+void recordLoopTime(uint32_t duration);

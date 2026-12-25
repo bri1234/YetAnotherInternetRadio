@@ -45,6 +45,19 @@ public:
         return limit;
     }
 
+    /// Reserve the contiguous free tail for a direct socket read.
+    uint8_t *writeSpan(size_t &count) {
+        size_t tail = head + used;
+        if (tail >= limit) tail -= limit;
+        if (count > limit - used) count = limit - used;
+        if (count > limit - tail) count = limit - tail;
+        return data + tail;
+    }
+
+    void commit(size_t count) {
+        used += count;
+    }
+
     /// Append one byte. The caller must ensure there is free space.
     void put(uint8_t b) {
         size_t pos = head + used++;
@@ -87,11 +100,18 @@ class StreamBody {
     char text[224];
 
 public:
+    uint32_t metadataBlocks = 0, metadataBytes = 0;
+
     /// Select the transfer framing and reset the counters for a new response.
     void begin(bool chunked, uint32_t metaint) {
         state = chunked ? Chunk::Size : Chunk::Plain;
         left = used = meta = 0;
         audio = interval = metaint;
+        metadataBlocks = metadataBytes = 0;
+    }
+
+    bool plain() const {
+        return state == Chunk::Plain && !interval;
     }
 
     /// Parse one byte. The ring must have space for any audio byte.
@@ -141,12 +161,15 @@ public:
                 --audio;
             }
         } else if (!meta) {
+            ++metadataBlocks;
+            ++metadataBytes;
             meta = uint16_t(b) * 16;
             used = 0;
             if (!meta) {
                 audio = interval;
             }
         } else {
+            ++metadataBytes;
             if (used < sizeof(text) - 1) {
                 text[used++] = b;
             }

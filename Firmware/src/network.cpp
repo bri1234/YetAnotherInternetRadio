@@ -11,6 +11,7 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
+#include "playback_mode.h"
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
 #include <WiFiManager.h>
@@ -19,34 +20,21 @@
 #include "display.h"
 #include "webserver.h"
 
+uint32_t wifiDrops;
+
 namespace {
 IPAddress current;
+#if !RADIO_AUDIO_ONLY
 bool mdns;
+#endif
 
 /// Check for both Wi-Fi association and an assigned local IP address.
 bool online() {
     return WiFi.status() == WL_CONNECTED && WiFi.localIP().isSet();
 }
 
-/// Run WPS at startup and check for a usable connection before returning.
-bool setupWps() {
-    displayMessage(F("WPS"), TR("Connect/WPS am", "Press Connect/WPS"),
-                   TR("Router drücken", "on your router"));
-    bool started = WiFi.beginWPSConfig();
-    uint32_t start = millis();
-    while (started && !online() && millis() - start < 12000) {
-        delay(50);
-    }
-    wifi_wps_disable();
-    if (online()) {
-        return true;
-    }
-    displayMessage(F("WPS"), TR("Fehlgeschlagen", "Failed"));
-    delay(1800);
-    return false;
-}
-
 /// Start the password-protected setup portal and wait for Wi-Fi configuration.
+#if !RADIO_AUDIO_ONLY
 bool setupPortal() {
     WiFiManager manager;
     manager.setDebugOutput(false);
@@ -107,30 +95,24 @@ addEventListener("DOMContentLoaded", () => {
                    F("http://192.168.4.1"));
     return manager.startConfigPortal("Radio-Setup", password) && online();
 }
+#endif
 } // namespace
 
 void networkBegin(StartMode mode) {
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.hostname("radio");
+#if !RADIO_AUDIO_ONLY
     station_config saved{};
     wifi_station_get_config_default(&saved);
     bool configured = false;
-    if (mode == StartMode::Wps) {
-        configured = setupWps();
-    }
-    if (!configured && (mode == StartMode::Portal || !saved.ssid[0])) {
+    if (mode == StartMode::Portal || !saved.ssid[0]) {
         configured = setupPortal();
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
     }
     WiFi.persistent(false);
-    if (configured && mode == StartMode::Wps) {
-        station_config active{};
-        if (wifi_station_get_config(&active) && active.ssid[0]) {
-            wifi_station_set_config(&active);
-        }
-    } else if (!configured && saved.ssid[0]) {
+    if (!configured && saved.ssid[0]) {
         if (mode != StartMode::Normal) {
             wifi_station_set_config(&saved);
         }
@@ -138,6 +120,9 @@ void networkBegin(StartMode mode) {
     } else if (!configured) {
         ESP.restart();
     }
+#else
+    WiFi.begin();
+#endif
     WiFi.setAutoReconnect(true);
 }
 
@@ -147,34 +132,53 @@ bool networkReady() {
 
 void wifiLoop() {
     static uint32_t checked, retried;
+    static uint8_t attempts;
+#if !RADIO_AUDIO_ONLY
     if (mdns) {
         MDNS.update();
     }
+#endif
     if (millis() - checked < 1000) {
         return;
     }
     checked = millis();
     IPAddress next = online() ? WiFi.localIP() : IPAddress();
     if (current != next) {
+#if !RADIO_AUDIO_ONLY
         if (mdns) {
             MDNS.close();
         }
         mdns = false;
         webEnd();
+#endif
+        if (current.isSet() && !next.isSet()) {
+            ++wifiDrops;
+        }
+        attempts = 0;
         current = next;
         if (current.isSet()) {
+            WiFi.setSleepMode(WIFI_NONE_SLEEP);
+#if !RADIO_AUDIO_ONLY
             webBegin();
             displayAddress();
+#endif
             configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
         }
     }
     if (!current.isSet()) {
         if (millis() - retried >= 15000) {
             retried = millis();
-            WiFi.reconnect();
+            if (++attempts >= 8) {
+                attempts = 0;
+                WiFi.begin(); // Reinitialize station mode with saved credentials.
+            } else {
+                WiFi.reconnect();
+            }
         }
+#if !RADIO_AUDIO_ONLY
     } else if (!mdns && MDNS.begin("radio")) {
         MDNS.addService("http", "tcp", 80);
         mdns = true;
+#endif
     }
 }

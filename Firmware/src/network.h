@@ -14,7 +14,16 @@
 #pragma once
 
 #include "buttons.h"
-/// Configure station mode and connect using saved credentials, WPS or the setup portal.
+#include <stdint.h>
+extern uint32_t wifiDrops;
+
+/// Connected networks use levels 1..9, with 5 dB between steps.
+inline unsigned wifiLevel(bool connected, int dbm) {
+    if (!connected || dbm <= -95 || dbm >= 0) return 0;
+    if (dbm < -90) return 1;
+    return dbm >= -50 ? 9 : 1 + (dbm + 90) / 5;
+}
+/// Configure station mode and connect using saved credentials or the setup portal.
 void networkBegin(StartMode mode);
 
 /// Maintain Wi-Fi, mDNS and the web server as the local IP address changes.

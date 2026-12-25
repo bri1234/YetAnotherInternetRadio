@@ -12,37 +12,184 @@
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
 #include <ESP8266WiFi.h>
-#include <WiFiClientSecureBearSSL.h>
+#include "stream_tcp.h"
 #include <AudioOutputI2S.h>
+#include <core_esp8266_i2s.h>
 #include <mmu_iram.h>
 extern "C" {
 #include "radio_frame.h"
 }
 #include <libmad/config.h>
 #include <libmad/mad.h>
-#include <time.h>
 #include "audio.h"
+#include "memory_monitor.h"
 #include "stations.h"
 #include "network.h"
 #include "stream.h"
-#include "root.h"
+#include "recovery.h"
+#include "test_mp3.h"
+
+#include "radio_dma.h"
 
 Playback playback = Playback::Idle;
 bool muted;
 char title[161];
 uint32_t underruns;
+AudioStats audioStats{};
+AudioMeasurements measurements{};
 size_t lowWater = 8192;
 
 namespace {
 Mp3Ring ring;
 StreamBody body;
 AudioOutputI2S output;
-std::unique_ptr<WiFiClient> socketClient;
-std::unique_ptr<BearSSL::X509List> roots;
-uint32_t activity, retryAt, lastFrame;
+StreamTcp transport;
+enum class Stage { Resolve, Open, Handshake, Response };
+Stage stage = Stage::Resolve;
+uint32_t activity, retryAt, selectedAt;
+StreamProgress progress;
+RetryDelay backoff;
+size_t headerBytes;
 bool outputOn;
-String target;
+IPAddress address;
+char target[MaxUrl + 1];
 uint8_t redirects;
+uint32_t localStart, localFrames, localErrors, localEmpty;
+uint32_t testFrames, testErrors, testEmpty, testBytes;
+
+// Wall time spent in the decoder and output pump over the last full second.
+struct PumpTiming {
+    uint32_t start, busy, decoding, calls, average, pumpPct, decodePct;
+
+    void record(uint32_t begin) {
+        const uint32_t now = micros();
+        busy += now - begin;
+        const uint32_t elapsed = now - start;
+        if (elapsed >= 1000000) {
+            average = calls ? decoding / calls : 0;
+            pumpPct = uint64_t(busy) * 100 / elapsed;
+            decodePct = uint64_t(decoding) * 100 / elapsed;
+            start = now;
+            busy = decoding = calls = 0;
+        }
+    }
+} timing{};
+
+// One fixed-size result per test. Stop at the first stream error so reconnects
+// cannot silently reset the counters or extend the measurement.
+enum class Outcome : uint8_t { Unused, Connecting, Running, Complete, Cancelled, Failed };
+struct Result {
+    Outcome state;
+    int8_t weakest;
+    uint32_t stationId, elapsed, bytes, steadyRate, wait, heap, largest, dma;
+    uint32_t frames, errors, refills, empty, checked, broken, loopUs, pumpUs, yieldUs;
+};
+Result results[4];
+struct Trial {
+    StreamTest mode;
+    uint32_t start, warmTime, warmBytes, sampled, errors, frames, refills, empty;
+    // Valid only while a test is selected, including its connection phase.
+    Result &result() { return results[unsigned(mode) - 1]; }
+    bool running() { return mode != StreamTest::Off && result().state == Outcome::Running; }
+} trial;
+
+bool beginOutput() {
+    if (outputOn) return true;
+    // The small-DMA comparison uses only half of each preallocated block.
+    // HTTP and HTTPS always use the full block regardless of free heap.
+    radioDmaWords = trial.mode == StreamTest::Small ? 64 : RadioDmaMaxWords;
+    if (!output.begin()) return false;
+    outputOn = true;
+    timing = {};
+    timing.start = micros();
+    return true;
+}
+
+// Reset on each HTTP 200 response. Socket bytes include ICY and chunk framing.
+struct StreamCounters {
+    uint32_t interval, received, audio, consumed, discarded, badBoundaries, lastBadOffset;
+    uint32_t windowStart, previousReceived, previousAudio, socketRate, audioRate;
+    uint32_t waitingSince, maxWait, minimum;
+    bool waiting;
+    uint32_t checked, broken, lastBroken, ringChanges;
+    uint8_t expected[4];
+    bool compareNext;
+
+    // Check MPEG-1 Layer III framing before libmad can resynchronize.
+    // Compare the same four bytes across consecutive reads of the ring.
+    unsigned inspect(const uint8_t *p, size_t size) {
+        if (compareNext && memcmp(expected, p, sizeof(expected))) ++ringChanges;
+        compareNext = false;
+        if (p[0] != 0xff || (p[1] & 0xfe) != 0xfa) return 0;
+        static const uint16_t kbps[] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
+        static const uint16_t hz[] = {44100,48000,32000,0};
+        unsigned rate = hz[(p[2] >> 2) & 3], br = kbps[p[2] >> 4];
+        if (!rate || !br) return 0;
+        unsigned next = 144000U * br / rate + ((p[2] >> 1) & 1);
+        if (next + 4 > size) return next;
+        ++checked;
+        if (p[next] != 0xff || (p[next+1] & 0xfe) != 0xfa ||
+            (p[next+2] & 12) != (p[2] & 12)) {
+            ++broken;
+            lastBroken = consumed + discarded + next;
+        }
+        return next;
+    }
+
+    void update(uint32_t now, size_t bytes, size_t payload) {
+        if (waiting) {
+            maxWait = std::max(maxWait, now - waitingSince);
+        }
+        if (!bytes && !waiting) {
+            waitingSince = now;
+        }
+        waiting = !bytes;
+        received += bytes;
+        audio += payload;
+        const uint32_t elapsed = now - windowStart;
+        if (elapsed >= 5000) {
+            socketRate = uint64_t(received - previousReceived) * 1000 / elapsed;
+            audioRate = uint64_t(audio - previousAudio) * 1000 / elapsed;
+            windowStart = now;
+            previousReceived = received;
+            previousAudio = audio;
+        }
+    }
+} counters{};
+
+void sampleTrial() {
+    Result &r = trial.result();
+    const uint32_t now = millis();
+    r.elapsed = now - trial.start;
+    r.bytes = counters.audio;
+    if (!trial.warmTime && r.elapsed >= 5000) {
+        trial.warmTime = r.elapsed;
+        trial.warmBytes = r.bytes;
+    }
+    if (trial.warmTime && r.elapsed > trial.warmTime) {
+        r.steadyRate = uint64_t(r.bytes - trial.warmBytes) * 1000 / (r.elapsed - trial.warmTime);
+    }
+    r.wait = counters.maxWait;
+    const int dbm = WiFi.RSSI();
+    if (dbm >= -127 && dbm < r.weakest) r.weakest = dbm;
+    r.heap = std::min(r.heap, uint32_t(ESP.getFreeHeap()));
+    r.largest = std::min(r.largest, uint32_t(ESP.getMaxFreeBlockSize()));
+    r.dma = outputOn ? radioDmaWords * 64 : 0;
+    r.frames = measurements.frames - trial.frames;
+    r.errors = audioStats.decodeErrors - trial.errors;
+    r.refills = underruns - trial.refills;
+    r.empty = radioDmaEmpty - trial.empty;
+    r.checked = counters.checked;
+    r.broken = counters.broken;
+    trial.sampled = now;
+}
+
+void finishTrial(Outcome outcome) {
+    if (trial.mode == StreamTest::Off) return;
+    if (trial.running()) sampleTrial();
+    trial.result().state = outcome;
+    trial.mode = StreamTest::Off;
+}
 
 /// Aligned libmad scratch arrays placed in the extra IRAM.
 struct Workspace {
@@ -60,6 +207,36 @@ struct Decoder {
     mad_stream stream;
     uint8_t input[1536];
     unsigned block, blocks, sample;
+    uint32_t lastBlockUs;
+    bool dmaWasLow;
+
+    // Compare adjacent left samples from each synthesis block without altering playback.
+    // The rolling report covers 1024 blocks (about 680 ms at 48 kHz).
+    void compareByteOrder(int16_t first, int16_t second) {
+        static uint32_t count, delta, swapped;
+        delta += std::abs(int(second) - int(first));
+        const int16_t a = int16_t(__builtin_bswap16(uint16_t(first)));
+        const int16_t b = int16_t(__builtin_bswap16(uint16_t(second)));
+        swapped += std::abs(int(b) - int(a));
+        if (++count == 1024) {
+            measurements.delta = delta / count;
+            measurements.swappedDelta = swapped / count;
+            count = delta = swapped = 0;
+        }
+    }
+
+    // Sample the queue in the main loop, never from an interrupt. Count one
+    // low-water event per transition and exclude startup and MP3 refills.
+    void checkOutput(bool afterDecode = false) {
+        const bool low = i2s_is_empty();
+        if (lastBlockUs && low && !dmaWasLow) {
+            ++measurements.dmaLow;
+            if (afterDecode) {
+                ++measurements.dmaAfterDecode;
+            }
+        }
+        dmaWasLow = low;
+    }
 
     /// Reinitialize libmad and attach the workspace before opening a stream.
     void reset() {
@@ -72,34 +249,72 @@ struct Decoder {
         mad_frame_init(&frame);
         mad_synth_init(&synth);
         block = blocks = sample = 0;
+        lastBlockUs = 0;
+        dmaWasLow = false;
+    }
+
+    bool frameDone() const {
+        return block == blocks && sample >= synth.pcm.length;
     }
 
     /// Decode at most one new frame and feed I²S until the DMA queue is full.
     void pump() {
-        if (block == blocks && sample >= synth.pcm.length) {
+        checkOutput();
+        if (frameDone()) {
             if (ring.size() < sizeof(input)) {
                 ++underruns;
+                lastBlockUs = 0;
                 playback = Playback::Buffering;
                 return;
             }
             ring.peek(input, sizeof(input));
+            counters.inspect(input, sizeof(input));
             size_t skip = 0;
             while (skip + 1 < sizeof(input) &&
                    (input[skip] != 0xff || (input[skip + 1] & 0xe0) != 0xe0)) {
                 ++skip;
             }
             if (skip) {
+                ++measurements.syncSkips;
+                ++audioStats.decodeErrors;
+                counters.discarded += skip;
                 ring.drop(skip);
                 return;
             }
             mad_stream_buffer(&stream, input, sizeof(input));
+            const uint32_t decodeStart = micros();
             bool ok = mad_frame_decode(&frame, &stream) == 0;
+            const uint32_t duration = micros() - decodeStart;
+            timing.decoding += duration;
+            ++timing.calls;
+            checkOutput(true);
+            measurements.maxDecodeUs = std::max(measurements.maxDecodeUs, duration);
             size_t consumed = stream.next_frame ? stream.next_frame - input : 0;
-            ring.drop(consumed && consumed <= sizeof(input) ? consumed : 1);
+            if (!consumed || consumed > sizeof(input)) {
+                consumed = 1;
+            }
+            if (consumed + sizeof(counters.expected) <= sizeof(input)) {
+                memcpy(counters.expected, input + consumed, sizeof(counters.expected));
+                counters.compareNext = true;
+            }
+            ring.drop(consumed);
             if (!ok) {
+                counters.discarded += consumed;
+                measurements.lastMadError = stream.error;
+                ++audioStats.decodeErrors;
                 return;
             }
-            lastFrame = millis();
+            counters.consumed += consumed;
+            // Check the next sync word at libmad's predicted boundary before resync.
+            if (consumed + 1 < sizeof(input) &&
+                (input[consumed] != 0xff || (input[consumed + 1] & 0xe0) != 0xe0)) {
+                ++counters.badBoundaries;
+                counters.lastBadOffset = counters.consumed + counters.discarded;
+            }
+            progress.frame(millis());
+            backoff.reset();
+            ++measurements.frames;
+            measurements.rate = frame.header.samplerate;
             output.SetRate(frame.header.samplerate);
             blocks = MAD_NSBSAMPLES(&frame.header);
             block = 0;
@@ -114,28 +329,44 @@ struct Decoder {
             }
             auto &pcm = synth.pcm;
             int16_t pair[2] = {0, 0};
-            if (!muted) {
+            if (!muted || playback == Playback::TestMp3) {
                 pair[0] = pcm.samples[0][sample];
                 pair[1] = pcm.samples[pcm.channels == 1 ? 0 : 1][sample];
             }
             if (!output.ConsumeSample(pair)) {
                 return;
             }
+            if (sample == 0) {
+                const uint32_t nowUs = micros();
+                if (lastBlockUs) {
+                    measurements.maxBlockGapUs = std::max(measurements.maxBlockGapUs,
+                                                          nowUs - lastBlockUs);
+                }
+                lastBlockUs = nowUs;
+            } else if (sample == 1) {
+                compareByteOrder(pcm.samples[0][0], pcm.samples[0][sample]);
+            }
+            ++measurements.pairs;
             ++sample;
         }
     }
 };
-Decoder *decoder;
+Decoder decoder;
 uint8_t *buffer;
 
-/// Release the connection before destroying its TLS trust anchors.
 void releaseSocket() {
-    socketClient.reset();
-    roots.reset();
+    transport.stop();
+    stage = Stage::Resolve;
 }
 
 /// Stop I²S and clear the connection, metadata and buffered stream data.
 void stopAudio() {
+    if (playback == Playback::TestMp3) {
+        testFrames = measurements.frames - localFrames;
+        testErrors = audioStats.decodeErrors - localErrors;
+        testEmpty = radioDmaEmpty - localEmpty;
+        testBytes = radioDmaWords * 64;
+    }
     if (outputOn) {
         output.stop();
     }
@@ -143,38 +374,46 @@ void stopAudio() {
     releaseSocket();
     title[0] = 0;
     ring.clear();
-    target.clear();
+    target[0] = 0;
     redirects = 0;
 }
 
-/// Tear down the failed stream and wait five seconds before reconnecting.
-void retry(Playback reason = Playback::Retry) {
-    stopAudio();
-    playback = reason;
-    retryAt = millis() + 5000;
+void releaseRing() {
+    free(buffer);
+    buffer = nullptr;
+    ring.begin(nullptr, 0);
 }
 
-/// Prepare the decoder and reuse or resize the ring buffer for HTTP or HTTPS.
-bool allocate(bool secure) {
+/// Release scarce memory after allocation failure and back off until playback succeeds.
+void retry(Playback reason = Playback::Retry, const __FlashStringHelper *error = nullptr) {
+    finishTrial(Outcome::Failed);
+    ++audioStats.retries;
+    audioStats.lastError = error ? error : reason == Playback::Memory ? F("memory") : F("stream");
+    stopAudio();
+    playback = reason;
+    if (reason == Playback::Memory) {
+        releaseRing();
+    }
+    retryAt = millis() + backoff.next();
+}
+
+/// Prepare the decoder and reuse or resize the ring buffer for HTTP or the local MP3 test.
+bool prepareDecoder(bool smallRing) {
     if (MMU_SEC_HEAP_SIZE < sizeof(Workspace)) {
         return false;
     }
-    if (!decoder) {
-        decoder = new (std::nothrow) Decoder;
-    }
-    const size_t capacity = secure ? 3072 : 8192;
+    const size_t capacity = smallRing ? 3072 : 8192;
     if (buffer && ring.capacity() != capacity) {
-        free(buffer);
-        buffer = nullptr;
+        releaseRing();
     }
     if (!buffer) {
         buffer = static_cast<uint8_t *>(malloc(capacity));
     }
-    if (!buffer || !decoder) {
+    if (!buffer) {
         return false;
     }
     ring.begin(buffer, capacity);
-    decoder->reset();
+    if (trial.mode != StreamTest::Network) decoder.reset();
     return true;
 }
 
@@ -183,15 +422,15 @@ struct Headers {
     int code;
     uint32_t interval;
     bool chunked;
-    String location;
+    char location[MaxUrl + 1];
     size_t pos;
-    char line[MaxUrl + 24];
+    char line[MaxUrl + 96]; // Also holds the complete outgoing GET.
 
     /// Reset the parser for a new response.
     void clear() {
         pos = code = interval = 0;
         chunked = false;
-        location.clear();
+        location[0] = 0;
     }
 
     /// Read the buffered status or header line and reset the write position.
@@ -206,129 +445,193 @@ struct Headers {
         } else if (!strncasecmp(line, "transfer-encoding:", 18)) {
             chunked = strcasestr(line + 18, "chunked") != nullptr;
         } else if (!strncasecmp(line, "location:", 9)) {
-            location = line + 9;
-            location.trim();
+            const char *value = line + 9;
+            while (*value == ' ' || *value == '\t') {
+                ++value;
+            }
+            size_t length = strlen(value);
+            while (length && (value[length - 1] == ' ' || value[length - 1] == '\t')) {
+                --length;
+            }
+            if (length <= MaxUrl) {
+                memcpy(location, value, length);
+                location[length] = 0;
+            }
         }
     }
 } headers;
 
-/// Open the stream or redirect target and send a GET request for audio and ICY metadata.
+void tcpFailure(err_t status) {
+    if (status == ERR_MEM) return retry(Playback::Memory, F("tcp_mem"));
+    return retry(Playback::Retry, F("tcp"));
+}
+
+// TODO(HTTPS): add a bounded TLS transport with hostname and certificate
+// verification before accepting HTTPS stations or redirects. Never downgrade.
+void httpsUnavailable() {
+    finishTrial(Outcome::Failed);
+    stopAudio();
+    playback = Playback::SecureError;
+    audioStats.lastError = F("https_todo");
+#ifdef ARDUINO
+    Serial.println(F("HTTPS disabled (TODO)"));
+#endif
+}
+
 void connectSource() {
-    if (!target.length()) {
-        target = station.url;
+    if (!target[0]) strcpy(target, station.url);
+    if (!strncasecmp(target, "https://", 8)) return httpsUnavailable();
+    if (strncasecmp(target, "http://", 7)) return retry();
+    const char *server = target + 7;
+    const char *path = strchr(server, '/');
+    const size_t length = path ? size_t(path - server) : strlen(server);
+    // The redirect buffer is unused until the response arrives.
+    char *host = headers.location;
+    memcpy(host, server, length);
+    host[length] = 0;
+    long port = 80;
+    if (char *colon = strchr(host, ':')) {
+        *colon = 0;
+        char *end;
+        port = strtol(colon + 1, &end, 10);
+        if (*end) {
+            return retry();
+        }
     }
-    bool secure = target.startsWith(F("https://"));
-    if (!secure && !target.startsWith(F("http://"))) {
+    if (!*host || port < 1 || port > 65535 || strchr(host, '@')) {
         return retry();
     }
-    int start = secure ? 8 : 7;
-    int slash = target.indexOf('/', start);
-    String server = target.substring(start, slash < 0 ? target.length() : slash);
-    int colon = server.indexOf(':');
-    int port = colon < 0 ? (secure ? 443 : 80) : server.substring(colon + 1).toInt();
-    String host = colon < 0 ? server : server.substring(0, colon);
-    if (!host.length() || port < 1 || port > 65535 || host.indexOf('@') >= 0) {
-        return retry();
+    if (stage == Stage::Resolve) {
+        const uint32_t start = millis();
+        const bool resolved = WiFi.hostByName(host, address, 2500);
+        audioStats.dnsMs = millis() - start;
+        if (!resolved) return retry(Playback::Retry, F("dns"));
+        stage = Stage::Open;
+        return;
     }
-    if (!allocate(secure)) {
-        return retry(Playback::Memory);
+    if (stage == Stage::Open) {
+        if (!prepareDecoder(false)) return retry(Playback::Memory);
+        stage = Stage::Handshake;
+        const err_t status = transport.open(static_cast<const ip_addr_t *>(address), uint16_t(port));
+        if (status != ERR_OK) return tcpFailure(status);
     }
-    if (secure) {
-        if (time(nullptr) < 1700000000) {
-            return retry(Playback::SecureError);
-        }
-        if (ESP.getFreeHeap() < 17500 || ESP.getMaxFreeBlockSize() < 7500) {
-            return retry(Playback::Memory);
-        }
-        roots.reset(new (std::nothrow) BearSSL::X509List(rootX1));
-        if (!roots || !roots->getCount()) {
-            return retry(Playback::SecureError);
-        }
-        auto tls = new (std::nothrow) BearSSL::WiFiClientSecure;
-        if (!tls) {
-            return retry(Playback::Memory);
-        }
-        socketClient.reset(tls);
-        tls->setTrustAnchors(roots.get());
-        tls->setBufferSizes(2048, 512);
-    } else {
-        socketClient.reset(new (std::nothrow) WiFiClient);
+    audioStats.connectMs = transport.connectMs();
+    if (transport.error() != ERR_OK) return tcpFailure(transport.error());
+    if (!transport.ready()) {
+        if (audioStats.connectMs >= 2500) return retry(Playback::Retry, F("tcp_timeout"));
+        return;
     }
-    if (!socketClient) {
-        return retry(Playback::Memory);
-    }
-    socketClient->setTimeout(2500);
-    if (!socketClient->connect(host.c_str(), port)) {
-        return retry(secure ? Playback::SecureError : Playback::Retry);
-    }
-    socketClient->print(F("GET "));
-    socketClient->print(slash < 0 ? "/" : target.c_str() + slash);
-    socketClient->print(F(" HTTP/1.0\r\nHost: "));
-    socketClient->print(server);
-    socketClient->print(
-        F("\r\nUser-Agent: InternetRadio/1\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n"));
+    memcpy(host, server, length); // Restore the optional port for the Host header.
+    const int n = snprintf_P(headers.line, sizeof(headers.line),
+        PSTR("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: InternetRadio/1\r\nConnection: close\r\n\r\n"),
+        path ? path : "/", host);
+    if (n <= 0 || size_t(n) >= sizeof(headers.line)) return retry(Playback::Retry, F("request"));
+    const err_t status = transport.sendRequest(headers.line, uint16_t(n));
+    if (status != ERR_OK) return tcpFailure(status);
+    stage = Stage::Response;
     headers.clear();
+    headerBytes = 0;
     activity = millis();
+    progress.begin(activity);
 }
 
 /// Follow a supported redirect or move a successful response into buffering.
 void finishHeaders() {
-    if (headers.code >= 300 && headers.code < 400 && headers.location.length() && redirects++ < 4) {
-        String &next = headers.location;
-        if (next.startsWith("/")) {
-            int path = target.indexOf('/', target.indexOf("://") + 3);
-            if (path >= 0) {
-                target.remove(path);
+    if (headers.code >= 300 && headers.code < 400 && headers.location[0] && redirects++ < 4) {
+        const char *next = headers.location;
+        if (*next == '/') {
+            char *path = strchr(strstr(target, "://") + 3, '/');
+            size_t prefix = path ? size_t(path - target) : strlen(target);
+            if (prefix + strlen(next) > MaxUrl) {
+                return retry();
             }
-            next = target + next;
+            strcpy(target + prefix, next);
+        } else {
+            strcpy(target, next);
         }
-        if (next.length() > MaxUrl ||
-            (target.startsWith(F("https://")) && !next.startsWith(F("https://")))) {
-            return retry();
-        }
-        target = next;
         releaseSocket();
         return;
     }
     if (headers.code != 200) {
         return retry();
     }
+    counters = {};
+    counters.interval = headers.interval;
+    counters.minimum = ring.capacity();
+    counters.windowStart = millis();
+    if (trial.mode != StreamTest::Off) {
+        trial.start = millis();
+        trial.frames = measurements.frames;
+        trial.errors = audioStats.decodeErrors;
+        trial.empty = radioDmaEmpty;
+        trial.refills = underruns;
+        trial.result().state = Outcome::Running;
+        trial.result().heap = trial.result().largest = UINT32_MAX;
+        sampleTrial();
+    }
     headers.clear(); // The body parser is configured before the headers are released.
-    target.clear();
+    target[0] = 0;
+    progress.begin(millis());
     playback = Playback::Buffering;
 }
 
 /// Read a bounded batch of bytes and route them to the header or body parser.
 void receiveStream() {
+    if ((trial.mode != StreamTest::Network || playback == Playback::Connecting) &&
+        progress.expired(millis(), playback == Playback::Connecting)) {
+        return retry(Playback::Retry,
+                     playback == Playback::Connecting ? F("headers") : F("frames"));
+    }
     size_t space = ring.capacity() - ring.size();
     if (!space) {
         return;
     }
-    int available = socketClient->available();
+    const uint32_t start = micros();
+    int available = transport.available();
     if (available <= 0) {
-        if (!socketClient->connected() || millis() - activity > 9000) {
-            retry();
+        measurements.tcpMaxUs = std::max(measurements.tcpMaxUs, uint32_t(micros() - start));
+        if (playback != Playback::Connecting) {
+            counters.update(millis(), 0, 0);
+        }
+        if (transport.finished() || millis() - activity > 9000) {
+            retry(Playback::Retry, F("offline"));
         }
         return;
     }
     uint8_t data[384];
-    int n = socketClient->read(data, std::min(space, std::min(sizeof(data), size_t(available))));
+    const bool direct = playback != Playback::Connecting && body.plain();
+    size_t count = std::min(space, size_t(available));
+    count = std::min(count, direct ? size_t(1460) : sizeof(data));
+    uint8_t *dest = direct ? ring.writeSpan(count) : data;
+    int n = transport.read(dest, uint16_t(count));
+    measurements.tcpMaxUs = std::max(measurements.tcpMaxUs, uint32_t(micros() - start));
     if (n <= 0) {
         return;
     }
     activity = millis();
+    if (direct) {
+        ring.commit(n);
+        counters.update(activity, n, n);
+        return;
+    }
+    size_t bodyStart = playback == Playback::Connecting ? size_t(n) : 0;
+    const size_t before = ring.size();
     for (int i = 0; i < n; ++i) {
         uint8_t b = data[i];
         if (playback == Playback::Connecting) {
+            if (++headerBytes > 16384) {
+                return retry(Playback::Retry, F("headers"));
+            }
             if (b == '\n') {
                 if (headers.pos) {
                     headers.parse();
                 } else {
                     body.begin(headers.chunked, headers.interval);
                     finishHeaders();
-                    if (!socketClient) {
+                    if (stage != Stage::Response) {
                         return;
                     }
+                    bodyStart = i + 1;
                 }
             } else if (b != '\r' && headers.pos < sizeof(headers.line) - 1) {
                 headers.line[headers.pos++] = b;
@@ -337,25 +640,278 @@ void receiveStream() {
             return retry();
         }
     }
+    if (playback != Playback::Connecting) {
+        counters.update(activity, n - bodyStart, ring.size() - before);
+    }
+}
+// A 96-sample period at 48 kHz gives 500 Hz. Store the positive half at -20 dBFS.
+int16_t sineSample(unsigned phase) {
+    static const int16_t halfWave[48] PROGMEM = {
+        0,    214,  428,  639,  848,  1053, 1254, 1449, 1638, 1820, 1995, 2160,
+        2317, 2464, 2600, 2724, 2838, 2939, 3027, 3103, 3165, 3214, 3249, 3270,
+        3277, 3270, 3249, 3214, 3165, 3103, 3027, 2939, 2838, 2724, 2600, 2464,
+        2317, 2160, 1995, 1820, 1638, 1449, 1254, 1053, 848,  639,  428,  214
+    };
+    const int16_t value = pgm_read_word(&halfWave[phase % 48]);
+    return phase < 48 ? value : -value;
+}
+
+uint32_t channelSample;
+
+/// Count accepted stereo pairs so a full DMA queue cannot skip part of a tone.
+void playChannelTest() {
+    constexpr unsigned slot = 38400;     // 800 ms including silence
+    constexpr unsigned lead = 9600;      // 200 ms to show the channel before playback
+    constexpr unsigned duration = 28800; // 600 ms, ending at a zero crossing
+    const unsigned channel = playback == Playback::TestLeft ? 0 : 1;
+    for (unsigned i = 0; i < 128; ++i) {
+        int16_t pair[2] = {};
+        if (channelSample >= lead) {
+            const unsigned position = channelSample - lead;
+            const unsigned tone = position / slot;
+            const unsigned sample = position % slot;
+            if (sample < duration) {
+                // Advance by 1, 2 or 4 table entries for 500, 1000 and 2000 Hz.
+                pair[channel] = sineSample((sample << tone) % 96);
+            }
+        }
+        if (!output.ConsumeSample(pair)) {
+            return;
+        }
+        if (++channelSample == lead + 3 * slot) {
+            return audioSelect();
+        }
+    }
 }
 } // namespace
 
+#ifdef ARDUINO
+void reportPlayback() {
+    static uint32_t last;
+    if (millis() - last >= 2500 && Serial.availableForWrite() >= 112) {
+        last = millis();
+        static bool network;
+        network = !network;
+        if (network) {
+            Serial.printf_P(PSTR("ms=%u bytes=%u wait_ms=%u bad=%u changed=%u ring=%u rssi=%d\n"),
+                            last, counters.audio, counters.maxWait, counters.broken,
+                            counters.ringChanges, unsigned(ring.size()), int(WiFi.RSSI()));
+            return;
+        }
+        Serial.printf_P(PSTR("ms=%u hz=%u f=%u pcm=%u err=%u mad=%x skip=%u retry=%u refill=%u dma=%u wifi=%u\n"),
+                        last, measurements.rate, measurements.frames, measurements.pairs,
+                        audioStats.decodeErrors, measurements.lastMadError, measurements.syncSkips,
+                        audioStats.retries, underruns, unsigned(radioDmaEmpty), wifiDrops);
+    }
+}
+#endif
+
+int describeStream(char *dest, size_t capacity) {
+    const auto &s = counters;
+    char last[12] = {};
+    strncpy_P(last, reinterpret_cast<PGM_P>(audioStats.lastError ? audioStats.lastError : F("none")),
+              sizeof(last) - 1);
+    return snprintf_P(dest, capacity,
+        PSTR("sleep_off=%u rssi_dbm=%d socket_Bps=%u mp3_Bps=%u max_wait_ms=%u\n"
+             "socket_bytes=%u mp3_bytes=%u icy_interval=%u icy_blocks=%u icy_bytes=%u\n"
+             "ring=%u capacity=%u min_ring=%u decoded_bytes=%u discarded_bytes=%u\n"
+             "bad_boundaries=%u last_bad_offset=%u\n"
+             "pre_checked=%u pre_bad=%u pre_last=%u ring_changes=%u\n"
+             "wifi_max_us=%u tcp_max_us=%u display_max_us=%u web_max_us=%u wifi_drops=%u last_error=%s\n"
+             "dma_bytes=%u dma_empty=%u heap=%u avg_decode_us=%u decode_pct=%u pump_pct=%u loop_pct=%u\n"
+             "local_mp3=%u test_frames=%u test_errors=%u test_empty=%u test_dma_bytes=%u\n"),
+        unsigned(WiFi.getSleepMode() == WIFI_NONE_SLEEP), int(WiFi.RSSI()),
+        s.socketRate, s.audioRate, s.maxWait, s.received, s.audio, s.interval,
+        body.metadataBlocks, body.metadataBytes, unsigned(ring.size()), unsigned(ring.capacity()),
+        s.minimum, s.consumed, s.discarded, s.badBoundaries, s.lastBadOffset,
+        s.checked, s.broken, s.lastBroken, s.ringChanges,
+        measurements.wifiMaxUs, measurements.tcpMaxUs, measurements.displayMaxUs,
+        measurements.webMaxUs, wifiDrops, last,
+        outputOn ? radioDmaWords * 64 : 0, unsigned(radioDmaEmpty), unsigned(ESP.getFreeHeap()),
+        timing.average, timing.decodePct, timing.pumpPct, measurements.loopPct,
+        unsigned(playback == Playback::TestMp3),
+        testFrames, testErrors, testEmpty, testBytes);
+}
+
+StreamTest activeStreamTest() { return trial.mode; }
+
+void recordLoopTime(uint32_t duration) {
+    if (trial.running()) trial.result().loopUs += duration;
+}
+
+bool startStreamTest(StreamTest mode) {
+    if (mode == StreamTest::Off || mode > StreamTest::Yield || !stationNumber ||
+        !networkReady() || channelTestActive() || trial.mode != StreamTest::Off) return false;
+    audioSelect();
+    trial = {};
+    trial.mode = mode;
+    trial.start = millis();
+    Result &r = trial.result();
+    r = {};
+    r.stationId = stationNumber;
+    r.state = Outcome::Connecting;
+    return true;
+}
+
+int describeTests(char *dest, size_t capacity) {
+    size_t used = 0;
+    unsigned index = 0;
+    for (const Result &r : results) {
+        ++index;
+        if (r.state == Outcome::Unused) continue;
+        const uint32_t scale = r.elapsed ? r.elapsed * 10 : 1;
+        const unsigned loop = r.loopUs > r.yieldUs ? (r.loopUs - r.yieldUs) / scale : 0;
+        int n = snprintf_P(dest + used, capacity - used,
+            PSTR("mode=%u state=%u station=%u ms=%u bytes=%u steady_Bps=%u wait_ms=%u "
+                 "heap_min=%u block_min=%u dma=%u frames=%u errors=%u refills=%u empty=%u "
+                 "checked=%u bad=%u loop_pct=%u pump_pct=%u yield_ms=%u rssi_min=%d\n"),
+            index, unsigned(r.state), r.stationId, r.elapsed, r.bytes, r.steadyRate, r.wait,
+            r.heap, r.largest, r.dma, r.frames, r.errors, r.refills, r.empty, r.checked, r.broken,
+            std::min(100U, loop), std::min(100U, unsigned(r.pumpUs / scale)), r.yieldUs / 1000, int(r.weakest));
+        if (n <= 0 || size_t(n) >= capacity - used) return -1;
+        used += n;
+    }
+    return used;
+}
+
 void audioSelect() {
+    finishTrial(Outcome::Cancelled);
     stopAudio();
     playback = Playback::Idle;
+    selectedAt = millis();
+    backoff.reset();
+}
+
+bool testToneBegin() {
+    beginOutput();
+    if (outputOn) {
+        output.SetRate(48000);
+    }
+    return outputOn;
+}
+
+bool startChannelTest(Playback channel) {
+    if (channel == Playback::TestMp3) {
+        audioSelect();
+        // Eight independent frames fit in the smaller compressed buffer.
+        if (!prepareDecoder(true) || !testToneBegin()) {
+            releaseRing();
+            return false;
+        }
+        counters = {};
+        body.begin(false, 0);
+        counters.minimum = ring.capacity();
+        localStart = millis();
+        localFrames = measurements.frames;
+        localErrors = audioStats.decodeErrors;
+        localEmpty = radioDmaEmpty;
+        playback = channel;
+        return true;
+    }
+    if (channel != Playback::TestLeft && channel != Playback::TestRight) {
+        return false;
+    }
+    audioSelect();
+    releaseRing();
+    if (!testToneBegin()) {
+        return false;
+    }
+    channelSample = 0;
+    playback = channel;
+    return true;
+}
+
+void testToneLoop() {
+    if (!outputOn) {
+        return;
+    }
+    static unsigned phase;
+    static bool silent;
+    for (unsigned i = 0; i < 128; ++i) {
+        if (phase == 0) {
+            silent = muted; // Switch at a zero crossing.
+        }
+        int16_t sample = silent ? 0 : sineSample(phase * 2);
+        int16_t pair[2] = {sample, sample};
+        if (!output.ConsumeSample(pair)) {
+            return;
+        }
+        phase = (phase + 1) % 48;
+    }
+}
+
+static void pumpAudio() {
+    // Capture both ends of each drain, excluding initial fill and explicit clears.
+    recordRing(ring.size(), ring.capacity());
+    const uint32_t start = micros();
+    const bool pending = !decoder.frameDone();
+    decoder.pump();
+    // If the previous PCM tail fitted, decode the next frame before yielding.
+    // Bound each pass to one decode so Wi-Fi and controls stay responsive.
+    if (pending && decoder.frameDone() && ring.size() >= sizeof(decoder.input)) {
+        decoder.pump();
+    }
+    timing.record(start);
+    recordRing(ring.size(), ring.capacity());
+    if (trial.running()) {
+        trial.result().pumpUs += micros() - start;
+        if (trial.mode == StreamTest::Yield) {
+            const uint32_t before = micros();
+            yield();
+            trial.result().yieldUs += micros() - before;
+        }
+    }
+    counters.minimum = std::min(counters.minimum, uint32_t(ring.size()));
+    lowWater = std::min(lowWater, ring.size());
 }
 
 void audioLoop() {
+    if (playback == Playback::TestMp3) {
+        if (millis() - localStart >= 8000) {
+            return audioSelect();
+        }
+        while (ring.capacity() - ring.size() >= sizeof(testMp3)) {
+            uint8_t bytes[sizeof(testMp3)];
+            memcpy_P(bytes, testMp3, sizeof(bytes));
+            for (auto byte : bytes) {
+                ring.put(byte);
+            }
+            counters.audio += sizeof(bytes);
+        }
+        return pumpAudio();
+    }
+    if (channelTestActive()) {
+        return playChannelTest();
+    }
+    if (trial.mode != StreamTest::Off) {
+        const uint32_t elapsed = millis() - trial.start;
+        if (!stationNumber || !networkReady()) {
+            finishTrial(Outcome::Failed);
+            return audioSelect();
+        }
+        if (elapsed >= 30000) {
+            finishTrial(trial.running() ? Outcome::Complete : Outcome::Failed);
+            return audioSelect();
+        }
+        if (trial.running() && millis() - trial.sampled >= 250) sampleTrial();
+    }
     if (!stationNumber || !networkReady()) {
         if (playback != Playback::Idle) {
             audioSelect();
         }
+        if (buffer) {
+            releaseRing();
+        }
         return;
     }
     if (playback == Playback::Idle) {
+        if (millis() - selectedAt < 300) {
+            return;
+        }
         playback = Playback::Connecting;
     }
-    if (!socketClient) {
+    if (playback == Playback::SecureError) return;
+    if (stage != Stage::Response) {
         if (playback != Playback::Connecting && int32_t(millis() - retryAt) < 0) {
             return;
         }
@@ -363,22 +919,35 @@ void audioLoop() {
         connectSource();
         return;
     }
+    if (transport.error() != ERR_OK) return tcpFailure(transport.error());
+    if (playback == Playback::Playing && ring.size() >= sizeof(decoder.input)) {
+        pumpAudio();
+        return receiveStream();
+    }
     receiveStream();
-    if (playback == Playback::Buffering && ring.size() == ring.capacity()) {
-        if (!outputOn) {
-            if (ESP.getFreeHeap() < 4700 || !output.begin()) {
-                return retry(Playback::Memory);
+    if (trial.mode == StreamTest::Network && trial.running()) {
+        // Use the idle decoder's input array only as scratch. Check MPEG-1
+        // Layer III headers, then drain the payload without decoding or DMA.
+        if (ring.size() >= sizeof(decoder.input)) {
+            auto &data = decoder.input;
+            ring.peek(data, sizeof(data));
+            size_t pos = 0;
+            while (pos + 4 <= sizeof(data)) {
+                unsigned length = counters.inspect(data + pos, sizeof(data) - pos);
+                if (pos + length + 4 > sizeof(data)) break;
+                pos += length ? length : 1;
             }
-            outputOn = true;
+            ring.drop(pos);
+        }
+        return;
+    }
+    if (playback == Playback::Buffering && ring.size() == ring.capacity()) {
+        if (!outputOn && !beginOutput()) {
+            return retry(Playback::Memory);
         }
         playback = Playback::Playing;
-        lastFrame = millis();
     }
     if (playback == Playback::Playing) {
-        if (millis() - lastFrame > 5000) {
-            return retry();
-        }
-        decoder->pump();
-        lowWater = std::min(lowWater, ring.size());
+        pumpAudio();
     }
 }

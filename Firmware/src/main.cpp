@@ -13,12 +13,31 @@
 
 #include <Arduino.h>
 #include "audio.h"
+#include "memory_monitor.h"
 #include "buttons.h"
 #include "display.h"
 #include "network.h"
 #include "stations.h"
 #include "webserver.h"
 
+#include "playback_mode.h"
+
+#if RADIO_AUDIO_ONLY
+
+void setup() {
+    Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
+    stationsBegin(nullptr);
+    Serial.printf("audio only storage=%u station=%u\n", storageOK, stationNumber);
+    networkBegin(StartMode::Normal);
+}
+
+void loop() {
+    wifiLoop();
+    audioLoop();
+    reportPlayback();
+    monitorMemory();
+}
+#else
 namespace {
 /// Worst-case runtime and deadline overruns for a scheduler task.
 struct Timing {
@@ -34,6 +53,7 @@ struct Timing {
 };
 Timing timing[6];
 uint32_t lastAudio, gap;
+bool testToneMode;
 
 /// Run the audio task and track the longest gap between playback passes.
 void serviceAudio() {
@@ -53,40 +73,102 @@ void step(uint8_t index, void (*run)(), uint32_t budget) {
     serviceAudio();
     uint32_t start = micros();
     run();
-    if (playback == Playback::Playing) {
+    if (playback == Playback::Playing || playback == Playback::Buffering) {
         timing[index].record(micros() - start, budget);
     }
 }
 
 /// Report playback diagnostics and one task's timing when serial space is available.
 void report() {
-    static uint32_t last;
+    static uint32_t last, uptime, remainder;
     static uint8_t index;
     if (millis() - last < 5000 || Serial.availableForWrite() < 96) {
         return;
     }
-    last = millis();
-    Serial.printf_P(PSTR("heap=%u gap=%u ring=%u empty=%u task%u=%u/%u\n"), ESP.getFreeHeap(), gap,
-                    lowWater, underruns, index, timing[index].maximum, timing[index].exceeded);
-    index = (index + 1) % 6;
+    static uint32_t minHeap = UINT32_MAX, minBlock = UINT32_MAX, minStack = UINT32_MAX;
+    uint32_t heap, block;
+    uint8_t fragmentation;
+    ESP.getHeapStats(&heap, &block, &fragmentation);
+    minHeap = std::min(minHeap, heap);
+    minBlock = std::min(minBlock, block);
+    minStack = std::min(minStack, ESP.getFreeContStack());
+    const uint32_t now = millis();
+    remainder += now - last;
+    uptime += remainder / 1000;
+    remainder %= 1000;
+    last = now;
+    if (index == 6) {
+        Serial.printf_P(PSTR("block=%u frag=%u minHeap=%u minBlock=%u minStack=%u\n"), block,
+                        fragmentation, minHeap, minBlock, minStack);
+    } else if (index == 7) {
+        Serial.printf_P(PSTR("up=%u wifiDrops=%u retries=%u errors=%u dns=%u connect=%u last="),
+                        uptime, wifiDrops, audioStats.retries, audioStats.decodeErrors,
+                        audioStats.dnsMs, audioStats.connectMs);
+        Serial.println(audioStats.lastError ? audioStats.lastError : F("none"));
+    } else {
+        Serial.printf_P(PSTR("heap=%u gap=%u ring=%u empty=%u task%u=%u/%u\n"), heap, gap, lowWater,
+                        underruns, index, timing[index].maximum, timing[index].exceeded);
+    }
+    index = (index + 1) % 8;
 }
 } // namespace
 
 /// Initialize serial diagnostics, buttons, station storage, OLED and Wi-Fi.
 void setup() {
     Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
+    Serial.println(ESP.getResetReason());
+    Serial.println(ESP.getResetInfo());
     StartMode mode = buttonsBegin();
-    stationsBegin();
     displayBegin();
+    if (mode == StartMode::TestTone) {
+        testToneMode = true;
+        displayMessage(F("I2S Test"), F("1 kHz  -20 dBFS"), F("48 kHz  L + R"), F("Play/Pause  Mute"));
+        if (!testToneBegin()) {
+            displayMessage(F("I2S Test"), F("I2S init error"));
+            Serial.println(F("I2S init error"));
+        }
+        return;
+    }
+    stationsBegin([] {
+        Serial.println(F("LittleFS mount failed 3 times. Formatting."));
+        displayMessage(F("LittleFS"), F("Initialisierung..."), F("Bitte warten"));
+    });
+    if (!storageOK) {
+        displayMessage(F("LittleFS error"), F("Flash-Fehler"));
+        delay(4000);
+    }
     networkBegin(mode);
 }
 
 /// Run each cooperative task with audio serviced between tasks.
 void loop() {
+    if (testToneMode) {
+        testToneLoop();
+        buttonsLoop();
+        monitorMemory();
+        return;
+    }
+    static uint32_t window = micros(), active;
+    const uint32_t begin = micros();
     step(1, buttonsLoop, 100);
     step(2, displayLoop, 2000);
     step(3, webserverLoop, 2000);
     step(4, wifiLoop, 100);
     step(5, stationsLoop, 2000);
+    measurements.displayMaxUs = timing[2].maximum;
+    measurements.webMaxUs = timing[3].maximum;
+    measurements.wifiMaxUs = timing[4].maximum;
     report();
+    monitorMemory();
+    // Includes interrupts and blocking calls inside loop(), excludes time
+    // returned to the SDK between iterations.
+    const uint32_t end = micros();
+    active += end - begin;
+    recordLoopTime(end - begin);
+    if (end - window >= 1000000) {
+        measurements.loopPct = uint64_t(active) * 100 / (end - window);
+        active = 0;
+        window = end;
+    }
 }
+#endif

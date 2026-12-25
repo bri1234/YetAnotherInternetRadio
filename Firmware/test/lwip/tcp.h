@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+// Host-only stand-in for the subset of lwIP used by StreamTcp.
+using ip_addr_t = MockAddress;
+using err_t = int;
+constexpr err_t ERR_OK = 0, ERR_MEM = -1;
+constexpr int TCP_WRITE_FLAG_COPY = 1;
+struct pbuf {
+    std::string bytes;
+    size_t tot_len;
+};
+inline void pbuf_cat(pbuf *head, pbuf *tail) {
+    head->bytes += tail->bytes;
+    head->tot_len += tail->tot_len;
+    delete tail;
+}
+inline void pbuf_free(pbuf *p) { delete p; }
+inline uint16_t pbuf_copy_partial(pbuf *p, void *dest, uint16_t n, uint16_t offset) {
+    return p->bytes.copy(static_cast<char *>(dest), n, offset);
+}
+inline pbuf *pbuf_free_header(pbuf *p, uint16_t n) {
+    assert(n <= p->tot_len);
+    p->bytes.erase(0, n);
+    p->tot_len -= n;
+    if (p->tot_len) return p;
+    delete p;
+    return nullptr;
+}
+struct tcp_pcb {
+    void *arg;
+    void (*error)(void *, err_t);
+    err_t (*recv)(void *, tcp_pcb *, pbuf *, err_t);
+    size_t outstanding;
+};
+inline tcp_pcb mockPcb{};
+inline bool deferHandshake;
+inline tcp_pcb *tcp_new() {
+    mockPcb = {};
+    return &mockPcb;
+}
+inline void tcp_arg(tcp_pcb *p, void *arg) { p->arg = arg; }
+inline void tcp_err(tcp_pcb *p, decltype(p->error) fn) { p->error = fn; }
+inline void tcp_recv(tcp_pcb *p, decltype(p->recv) fn) { p->recv = fn; }
+inline err_t tcp_connect(tcp_pcb *p, const ip_addr_t *, uint16_t,
+                         err_t (*fn)(void *, tcp_pcb *, err_t)) {
+    return deferHandshake ? ERR_OK : fn(p->arg, p, ERR_OK);
+}
+inline err_t tcp_write(tcp_pcb *, const void *data, uint16_t n, int) {
+    streamSocket.output.append(static_cast<const char *>(data), n);
+    return ERR_OK;
+}
+inline err_t tcp_output(tcp_pcb *) { return ERR_OK; }
+inline void tcp_recved(tcp_pcb *p, uint16_t n) {
+    assert(n <= p->outstanding);
+    p->outstanding -= n;
+}
+inline err_t tcp_close(tcp_pcb *p) { *p = {}; return ERR_OK; }
+inline void tcp_abort(tcp_pcb *p) { *p = {}; }
+
+inline void deliverStream() {
+    auto &p = mockPcb;
+    if (!p.recv || streamSocket.input.empty()) return;
+    size_t n = std::min(streamSocket.input.size(), 5840 - p.outstanding);
+    if (!n) return;
+    auto *packet = new pbuf{streamSocket.input.substr(0, n), n};
+    streamSocket.input.erase(0, n);
+    p.outstanding += n;
+    const auto status = p.recv(p.arg, &p, packet, ERR_OK);
+    assert(status == ERR_OK);
+}

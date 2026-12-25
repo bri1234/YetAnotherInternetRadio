@@ -29,11 +29,11 @@ StartMode buttonsBegin() {
     }
     delay(30);
     uint8_t keys = readKeys();
-    if (keys == 4) {
-        return StartMode::Wps;
-    }
     if (keys == 3) {
         return StartMode::Portal;
+    }
+    if (keys == 2) {
+        return StartMode::TestTone;
     }
     return StartMode::Normal;
 }
@@ -68,6 +68,9 @@ void buttonsLoop() {
         changeStation(stable == 1 ? -1 : 1);
     }
     if (stable == 4) {
+        if (channelTestActive() || activeStreamTest() != StreamTest::Off) {
+            return audioSelect();
+        }
         muted = !muted;
     }
 }

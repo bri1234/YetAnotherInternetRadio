@@ -33,9 +33,12 @@ extern Station station;
 extern uint8_t stationCount, stationNumber;
 extern bool english;
 extern bool storageOK;
+enum class ListState { Normal, Backup, Damaged };
+extern ListState listState;
+const char *activeListPath();
 
 /// Mount LittleFS and restore the language, station list and last selection.
-void stationsBegin();
+void stationsBegin(void (*onFormat)() = nullptr);
 
 /// Save a pending station selection after three seconds without a change.
 void stationsLoop();

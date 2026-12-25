@@ -113,6 +113,47 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         justify-content: space-between;
         margin: 44px 0 20px;
       }
+      #trials {
+        padding: 18px 0;
+        border-bottom: 1px solid var(--edge);
+        font-size: 14px;
+      }
+      #trials summary { cursor: pointer; font-size: 18px; font-weight: 650; }
+      #results { display: grid; grid-template-columns: repeat(auto-fit,minmax(240px,1fr)); gap: 8px; }
+      #results article { padding: 12px; border-radius: 9px; background: white; margin-top: 12px; }
+      #results article div { display: flex; justify-content: space-between; gap: 6px; }
+      #results strong { display: block; margin-bottom: 6px; }
+      #results span { font-variant-numeric: tabular-nums; }
+      #trialError { color: var(--accent); }
+      .audio-test {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 22px 0;
+        border-bottom: 1px solid var(--edge);
+      }
+      .audio-test h2 {
+        font-size: 18px;
+      }
+      .audio-test p {
+        font-size: 14px;
+      }
+      .channels {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .channels button {
+        flex: 1;
+        white-space: nowrap;
+      }
+      .channels button.playing {
+        color: white;
+        background: #113535;
+        opacity: 1;
+      }
       h1,
       h2,
       p {
@@ -186,11 +227,22 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         flex-wrap: wrap;
         margin: 18px 0;
       }
+      .files {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      .files button {
+        font-size: 14px;
+        padding: 8px 12px;
+      }
       #status {
         font-size: 14px;
         min-height: 21px;
       }
-      #status.error {
+      #status.error,
+      #testStatus.error {
         color: #a72d0c;
       }
       a {
@@ -220,6 +272,13 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         justify-content: flex-end;
       }
       @media (max-width: 560px) {
+        .channels {
+          width: 100%;
+        }
+        .channels button {
+          font-size: 14px;
+          padding: 10px 6px;
+        }
         main,
         header > div {
           padding: 0 14px;
@@ -280,12 +339,40 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       </div>
     </header>
     <main>
+      <section class="audio-test" aria-labelledby="testHeading">
+        <div>
+          <h2 id="testHeading" data-t="test"></h2>
+          <p id="testStatus" role="status" data-t="testHint"></p>
+        </div>
+        <div class="channels">
+          <button id="left" data-t="testLeft" disabled></button>
+          <button id="mp3" data-t="testMp3" disabled></button>
+          <button id="right" data-t="testRight" disabled></button>
+        </div>
+      </section>
+      <details id="trials">
+        <summary data-t="trials"></summary>
+        <p data-t="trialHint"></p>
+        <div class="channels">
+          <button data-mode="1" data-t="mode1" disabled></button>
+          <button data-mode="2" data-t="mode2" disabled></button>
+          <button data-mode="3" data-t="mode3" disabled></button>
+          <button data-mode="4" data-t="mode4" disabled></button>
+        </div>
+        <div id="trialError" role="alert"></div>
+        <div id="results" aria-live="polite"></div>
+      </details>
       <div class="heading">
         <div>
           <h1 data-t="list"></h1>
           <div id="count"></div>
         </div>
         <button id="add" class="primary" data-t="add" disabled></button>
+      </div>
+      <div class="files">
+        <button id="import" data-t="import" disabled></button>
+        <button id="export" data-t="export" disabled></button>
+        <input id="file" type="file" accept=".tsv,.txt,text/tab-separated-values" hidden />
       </div>
       <section id="list"></section>
       <footer>
@@ -321,8 +408,30 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       const byId = (id) => document.getElementById(id);
       const words = {
         de: {
+          test: "Audiotest",
+          trials: "Stream testen · je 30 Sekunden",
+          trialHint: "Der erste Test misst den Empfang ohne Ton. Die anderen spielen den aktuellen Sender mit verschiedenen I²S-Puffern ab. Der letzte gibt dem WLAN zusätzlich Zeit. Play/Pause am Radio bricht ab. Für 128 kbit/s sind 16.000 B/s nötig.",
+          mode1: "Nur Empfang", mode2: "8 KiB", mode3: "4 KiB", mode4: "8 KiB + WLAN",
+          trialStates: ["", "Verbinden", "Läuft", "Fertig", "Abgebrochen", "Fehler"],
+          trialError: "Test nicht verfügbar. Sender, Verbindung und laufende Tests prüfen.",
+          metrics: ["Sender", "Dauer", "Ø Empfang", "Ab Sekunde 5", "Längste Pause", "Schwächstes WLAN", "Freier RAM min.", "Größter Block min.", "Schleife / Audio", "Frame-Grenzen fehlerhaft", "Dekodierfehler", "Nachfüllungen", "Leere DMA-Blöcke", "Zeit in WLAN-Pausen"],
+          testHint: "Drei aufsteigende Töne auf dem gewählten Kanal.",
+          testMp3: "MP3 testen",
+          mp3: "Lokaler MP3-Test auf beiden Kanälen (1 kHz, 8 s) …",
+          testLeft: "Links testen",
+          testRight: "Rechts testen",
+          left: "Prüftöne laufen links …",
+          right: "Prüftöne laufen rechts …",
+          testError: "Audiotest fehlgeschlagen. Bitte erneut versuchen.",
           list: "Senderliste",
+          import: "Importieren",
+          export: "Exportieren",
+          replace: "Aktuelle Liste im Editor ersetzen? Ungespeicherte Änderungen gehen verloren.",
+          imported: "Importiert. Zum Übernehmen bitte speichern.",
+          fileError: "Ungültige TSV-Datei. Bitte 1 bis 50 Sender mit Name und URL prüfen.",
           add: "+ Sender",
+          damaged: "Senderliste beschädigt. Bitte neue Sender hinzufügen und speichern.",
+          backup: "Sicherung geladen. Zum Wiederherstellen bitte speichern.",
           save: "Speichern",
           name: "Sendername",
           cancel: "Abbrechen",
@@ -342,8 +451,30 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           invalid: "Name bis 64 Byte, HTTP(S)-Adresse bis 384 Byte.",
         },
         en: {
+          test: "Audio test",
+          trials: "Stream tests · 30 seconds each",
+          trialHint: "The first test measures reception without sound. The others play the current station with different I²S buffers. The last gives Wi-Fi extra time. Press Play/Pause on the radio to stop. A 128 kbit/s stream needs 16,000 B/s.",
+          mode1: "Receive only", mode2: "8 KiB", mode3: "4 KiB", mode4: "8 KiB + Wi-Fi",
+          trialStates: ["", "Connecting", "Running", "Done", "Cancelled", "Failed"],
+          trialError: "Test unavailable. Check station, connection and other active tests.",
+          metrics: ["Station", "Duration", "Mean rate", "After 5 seconds", "Longest gap", "Weakest Wi-Fi", "Min. free RAM", "Min. largest block", "Loop / audio", "Bad frame boundaries", "Decode errors", "Refills", "Empty DMA blocks", "Time in extra yields"],
+          testHint: "Three rising tones on the selected channel.",
+          testMp3: "Test MP3",
+          mp3: "Local MP3 test on both channels (1 kHz, 8 s) …",
+          testLeft: "Test left",
+          testRight: "Test right",
+          left: "Playing tones on the left …",
+          right: "Playing tones on the right …",
+          testError: "Audio test failed. Please try again.",
           list: "Stations",
+          import: "Import",
+          export: "Export",
+          replace: "Replace the list in the editor? Unsaved edits will be lost.",
+          imported: "Imported. Save to apply the list.",
+          fileError: "Invalid TSV file. Check for 1 to 50 stations with names and URLs.",
           add: "+ Station",
+          damaged: "Station list damaged. Add stations and save a new list.",
+          backup: "Backup loaded. Save to restore the list.",
           save: "Save",
           name: "Station name",
           cancel: "Cancel",
@@ -375,6 +506,69 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       let ready = false;
       let busy = false;
       let dirty = false;
+      let testing = false;
+      let measuring = false;
+      let results = [];
+      let poll;
+      const modes = document.querySelectorAll("[data-mode]");
+
+      function showResults() {
+        const container = byId("results");
+        container.replaceChildren();
+        for (const r of results) {
+          const card = document.createElement("article");
+          const title = document.createElement("strong");
+          title.textContent = translate("mode" + r.mode) + " · " + translate("trialStates")[r.state];
+          card.append(title);
+          const values = [r.station, Math.floor(r.ms / 1000) + " s",
+            r.ms ? Math.round(r.bytes * 1000 / r.ms) + " B/s" : "–",
+            r.ms > 5250 ? r.steady_Bps + " B/s" : "–", r.wait_ms + " ms", r.rssi_min ? r.rssi_min + " dBm" : "–",
+            r.heap_min + " B", r.block_min + " B", r.loop_pct + "% / " + r.pump_pct + "%",
+            r.checked ? r.bad + " / " + r.checked : "–"];
+          if (r.mode !== 1) values.push(r.errors, r.refills, r.empty);
+          if (r.mode === 4) values.push(r.yield_ms + " ms");
+          if (r.ms) values.forEach((value, i) => {
+            const row = document.createElement("div");
+            row.textContent = translate("metrics")[i];
+            const val = document.createElement("span");
+            val.textContent = value;
+            row.append(val);
+            card.append(row);
+          });
+          container.append(card);
+        }
+      }
+
+      async function streamTests(mode = 0) {
+        clearTimeout(poll);
+        measuring = true;
+        updateTestButtons();
+        byId("trialError").textContent = "";
+        try {
+          if (mode) {
+            const start = await fetch("/stream-test/" + mode, {method: "POST", headers: {"X-Radio": "1"}});
+            if (!start.ok) throw Error();
+          }
+          const res = await fetch("/stream-tests");
+          if (!res.ok) throw Error();
+          results = (await res.text()).trim().split("\n").filter(Boolean).map(line =>
+            Object.fromEntries(line.split(" ").map(pair => {
+              const [key, value] = pair.split("=");
+              return [key, Number(value)];
+            })));
+          measuring = results.some(r => r.state === 1 || r.state === 2);
+          showResults();
+          if (measuring) poll = setTimeout(streamTests, 4000);
+        } catch {
+          measuring = false;
+          byId("trialError").textContent = translate("trialError");
+        }
+        updateTestButtons();
+      }
+      byId("trials").ontoggle = () => {
+        if (byId("trials").open && !measuring) streamTests();
+      };
+      modes.forEach(button => button.onclick = () => streamTests(button.dataset.mode));
 
       /** Look up a message in the active UI language. */
       const translate = (key) => words[lang][key];
@@ -385,14 +579,66 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         byId("status").className = error ? "error" : "";
       }
 
+      function updateTestButtons() {
+        modes.forEach(button => {
+          button.disabled = !ready || busy || testing || measuring;
+        });
+        for (const side of ["left", "right", "mp3"]) {
+          byId(side).disabled = busy || testing || measuring;
+          byId(side).classList.toggle("playing", byId("testStatus").dataset.t === side);
+        }
+      }
+
+      // Only the radio generates audio. Follow its progress even if another tab started the test.
+      async function testChannel(side) {
+        testing = true;
+        updateTestButtons();
+        const status = byId("testStatus");
+        status.classList.remove("error");
+        try {
+          let res = await fetch("/audio-test/" + side, {
+            method: "POST",
+            headers: { "X-Radio": "1" },
+          });
+          while (res.ok || res.status === 409) {
+            const channel = res.headers.get("X-Radio-Channel");
+            if (!channel) {
+              status.dataset.t = "testHint";
+              return;
+            }
+            status.dataset.t = channel;
+            status.textContent = translate(channel);
+            updateTestButtons();
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            res = await fetch("/audio-test");
+          }
+          throw Error();
+        } catch {
+          status.dataset.t = "testError";
+          status.classList.add("error");
+        } finally {
+          testing = false;
+          status.textContent = translate(status.dataset.t);
+          updateTestButtons();
+        }
+      }
+
+      byId("left").onclick = () => testChannel("left");
+      byId("mp3").onclick = () => testChannel("mp3");
+      byId("right").onclick = () => testChannel("right");
+
       /** Refresh the labels, station rows and enabled controls from the editor state. */
       function render() {
+        showResults();
+        updateTestButtons();
         document.documentElement.lang = lang;
         byId("lang").value = lang;
         document
           .querySelectorAll("[data-t]")
           .forEach((x) => (x.textContent = translate(x.dataset.t)));
         byId("count").textContent = rows.length + " / 50 " + translate("unit");
+        byId("import").disabled = !ready || busy;
+        byId("export").disabled = !ready || busy || !rows.length;
         byId("add").disabled = !ready || busy || rows.length >= 50;
         byId("lang").disabled = !ready || busy;
         byId("save").disabled = !dirty || busy;
@@ -480,20 +726,69 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       byId("add").onclick = () => openEditor(-1);
       byId("cancel").onclick = () => byId("editor").close();
 
+      const encoder = new TextEncoder();
+      const serialize = () => rows.map((row) => row.join("\t") + "\n").join("");
+
+      function validStation(name, url) {
+        if (!name.trim() || /[\x00-\x1f]/.test(name) || encoder.encode(name).length > 64 ||
+            !/^https?:\/\//.test(url) || /[\s\x00-\x1f\x7f]/.test(url) ||
+            encoder.encode(url).length > 384) {
+          return false;
+        }
+        try {
+          const parsed = new URL(url);
+          return /^https?:\/\/[^/?#:@\\]+(?::[0-9]+)?(?:\/|$)/.test(url) &&
+            Boolean(parsed.hostname) && parsed.port !== "0";
+        } catch {
+          return false;
+        }
+      }
+
+      byId("export").onclick = () => {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([serialize()], {
+          type: "text/tab-separated-values;charset=utf-8",
+        }));
+        link.download = "stations.tsv";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      };
+
+      byId("import").onclick = () => byId("file").click();
+      byId("file").onchange = async (event) => {
+        const file = event.target.files[0];
+        event.target.value = "";
+        if (!file) return;
+        busy = true;
+        render();
+        try {
+          // Allow a UTF-8 BOM and CRLF line endings in addition to the radio's TSV.
+          if (file.size > 3 + 50 * (64 + 384 + 3)) throw Error();
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+          const imported = text.replace(/\r\n/g, "\n").replace(/\n$/, "")
+            .split("\n").map((line) => line.split("\t"));
+          if (imported.length > 50 ||
+              imported.some((row) => row.length !== 2 || !validStation(...row))) throw Error();
+          if (dirty && !confirm(translate("replace"))) return;
+          rows = imported;
+          dirty = true;
+          showStatus("imported");
+        } catch {
+          showStatus("fileError", true);
+        } finally {
+          busy = false;
+          render();
+        }
+      };
+
       // Validate the form and apply it to the local station list.
       byId("form").onsubmit = (e) => {
         e.preventDefault();
         const name = byId("name").value.trim();
         const url = byId("url").value.trim();
-        // The firmware limits field sizes in UTF-8 bytes.
-        const utf8Length = (s) => new TextEncoder().encode(s).length;
-        if (
-          !name ||
-          utf8Length(name) > 64 ||
-          utf8Length(url) > 384 ||
-          /[\t\n\r]/.test(name) ||
-          /\s/.test(url)
-        ) {
+        if (!validStation(name, url)) {
           return alert(translate("invalid"));
         }
         rows[editing < 0 ? rows.length : editing] = [name, url];
@@ -525,7 +820,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       }
 
       // Send one tab-separated line per station, or the selected language.
-      byId("save").onclick = () => post("/stations", rows.map((r) => r.join("\t") + "\n").join(""));
+      byId("save").onclick = () => post("/stations", serialize());
       byId("lang").onchange = (e) => post("/" + e.target.value);
 
       // Ask before leaving the page with unsaved edits.
@@ -547,6 +842,12 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
             .split("\n")
             .filter(Boolean)
             .map((s) => s.split("\t"));
+          if (res.status === 204) {
+            showStatus("damaged", true);
+          } else if (res.headers.get("X-Radio-Backup") === "1") {
+            dirty = true;
+            showStatus("backup", true);
+          }
           ready = true;
           render();
         })

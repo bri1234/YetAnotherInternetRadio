@@ -57,8 +57,13 @@ cd Firmware
 pio run -e nodemcuv2
 ```
 
+Blank flash initializes automatically. **After three failed LittleFS mount
+attempts the radio formats station storage without prompting.** Use Export
+in the station editor to keep a backup on your phone or computer. To restore
+it, select Import, review the stations and choose Save.
+
 On first boot, connect to `Radio-Setup` using the password on the OLED.
-To use WPS, hold Play/Pause while powering on. Hold Prev and Next together
+Hold Prev and Next together
 at power-on to reopen setup. Once connected, open [radio.local](http://radio.local/)
 or the displayed IP address to add direct MP3 stream URLs and select German
 or English.

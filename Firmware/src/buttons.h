@@ -13,11 +13,11 @@
 
 #pragma once
 
-/// Wi-Fi setup mode selected by the buttons at power-on.
+/// Startup mode selected by the buttons at power-on.
 enum class StartMode {
     Normal,
-    Wps,
-    Portal
+    Portal,
+    TestTone
 };
 
 /// Enable the button pull-ups and read the startup key combination.
