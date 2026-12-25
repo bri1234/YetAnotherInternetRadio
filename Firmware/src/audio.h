@@ -14,6 +14,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "playback_mode.h"
 
 /// Stream states exposed to the display and scheduler.
 enum class Playback {
@@ -33,6 +34,8 @@ extern Playback playback;
 extern bool muted;
 extern char title[161];
 extern uint32_t underruns;
+// Full UI also needs space for the OLED, web clients and configuration.
+constexpr size_t StreamBufferBytes = RADIO_AUDIO_ONLY ? 17408 : 8192;
 extern size_t lowWater;
 struct AudioStats {
     uint32_t retries, decodeErrors, dnsMs, connectMs;

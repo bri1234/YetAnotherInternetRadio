@@ -57,10 +57,16 @@ cd Firmware
 pio run -e nodemcuv2
 ```
 
-Blank flash initializes automatically. **After three failed LittleFS mount
-attempts the radio formats station storage without prompting.** Use Export
-in the station editor to keep a backup on your phone or computer. To restore
-it, select Import, review the stations and choose Save.
+The default build currently runs in audio-only mode using saved credentials
+and a saved station. For first-time setup, OLED, buttons and the web UI,
+set the Arduino branch of [playback_mode.h](Firmware/src/playback_mode.h)
+to `RADIO_AUDIO_ONLY 0` and rebuild.
+
+Station data now occupies 56 KiB of raw flash. When upgrading from LittleFS,
+export the list before flashing and import it in the full UI, or use the
+[offline migration tool](Firmware/README.md#initialize-and-recover-station-storage)
+to transfer the list, backup and preferences. Normal program uploads preserve
+the new data area.
 
 On first boot, connect to `Radio-Setup` using the password on the OLED.
 Hold Prev and Next together

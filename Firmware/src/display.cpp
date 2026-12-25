@@ -11,6 +11,8 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
+#include "playback_mode.h"
+#if !RADIO_AUDIO_ONLY
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <ESP8266WiFi.h>
@@ -64,7 +66,7 @@ void lines(const char *a, const char *b, const char *c, const char *d, int level
 const __FlashStringHelper *label() {
     switch (activeStreamTest()) {
     case StreamTest::Network: return TR("Empfangstest", "Network test");
-    case StreamTest::Standard: return F("I2S 8 KiB");
+    case StreamTest::Standard: return F("I2S 6 KiB");
     case StreamTest::Small: return F("I2S 4 KiB");
     case StreamTest::Yield: return TR("WLAN-Pausen", "Wi-Fi yield");
     default: break;
@@ -210,3 +212,5 @@ void displayLoop() {
         redraw();
     }
 }
+
+#endif

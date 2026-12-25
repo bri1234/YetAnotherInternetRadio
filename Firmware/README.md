@@ -17,14 +17,22 @@ avoid complex class hierarchies and write short comments in English.
 |---|---|
 | Development environment | VS Code with PlatformIO and [PlatformIO Core](https://docs.platformio.org/en/latest/core/userguide/cmd_run.html) for builds |
 | Firmware updates | USB only for now |
-| Target | ESP8266 NodeMCU v3 at 160 MHz with 4 MiB of flash, including 2 MiB for LittleFS |
+| Target | ESP8266 NodeMCU v3 at 160 MHz with 4 MiB of 80 MHz DIO flash, including 56 KiB for station data |
 | Framework | [Arduino Core for ESP8266](https://github.com/esp8266/Arduino) 3.1.2 with PlatformIO espressif8266 4.2.1 |
 | Wi-Fi | `ESP8266WiFi` with DHCP, [WiFiManager](https://github.com/tzapu/WiFiManager) 2.0.17 for setup and `ESP8266mDNS` for `radio.local` |
 | Audio stream | MP3 via [ESP8266Audio](https://github.com/earlephilhower/ESP8266Audio) 2.4.3 over HTTP using the lwIP2 TCP Raw API |
 | Audio output | `AudioOutputI2S` for the external PCM5102A DAC |
 | OLED | SSD1315 over I²C using U8g2 2.36.18 and `Wire` at 200 kHz, address 0x3C or 0x3D |
-| Station list | Up to 50 station names and stream URLs stored in [LittleFS](https://arduino-esp8266.readthedocs.io/en/latest/filesystem.html) |
+| Station list | Up to 50 station names and stream URLs in two CRC-protected flash slots |
 | Web interface | `WiFiServer` for station management and `ESP8266WebServer` for the Wi-Fi setup portal |
+
+## Playback profile
+
+The checked-in [playback_mode.h](src/playback_mode.h) selects audio-only playback
+using saved Wi-Fi credentials and a saved station. This profile leaves the OLED,
+web UI, buttons and NTP off. To configure an empty board or use the controls
+described below, set `RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild.
+See [Speicherplanung.md](Speicherplanung.md) for measurements and test details.
 
 ## Build and upload over USB
 
@@ -46,6 +54,32 @@ No separate filesystem upload is required.
 Connect the NodeMCU over USB and run `pio run -e nodemcuv2 -t upload` from
 the `Firmware` directory. Run `pio device monitor` to read diagnostics at
 115200 baud. The firmware uses only TX for serial output, leaving RX for I²S.
+
+## Verify flash timing on a particular module
+
+The default is DIO at 80 MHz. Use `board_build.f_flash = 40000000L` in
+[platformio.ini](platformio.ini) for the 40 MHz reference or fallback.
+Rebuild to update both image headers and the embedded CRC. A USB reset
+does not exercise the power supply ramp of a cold start.
+
+For the optional read stress test add `-DRADIO_FLASH_TEST` to `build_flags`
+in the audio-only profile. Upload the image, start a raw serial capture at
+115200 baud and reset the board. Save a separate log for each boot.
+The [test](test/flash_check.h) checks the mapped firmware at boot and
+continues in 256-byte chunks during playback. It reports the flash clock
+register, clock multiplexer and cumulative CRC failures. The station area
+is outside this CRC. Keep the corresponding BIN for each capture.
+
+```sh
+python test/check_flash.py .pio/build/nodemcuv2/firmware.bin boot1.log boot2.log
+python test/check_flash.py .pio/build/nodemcuv2/firmware.bin endurance.log --min-seconds 86400
+```
+
+The second command requires at least 24 hours of uptime in the playback
+reports. Capture a few extra seconds for the final report. The checker
+also reports stream interruptions, which can have unrelated network causes.
+Remove the test flag and rebuild for everyday listening. The normal image
+does not run background CRC sweeps.
 
 ## Test the audio output
 
@@ -83,12 +117,12 @@ uses its usual retry delay.
 | Button | Measurement |
 |---|---|
 | Receive only | Silent. Drain the MP3 ring and check MPEG-1 Layer III frame boundaries without decoding or starting I²S. |
-| 8 KiB | Playback with an 8 KiB I²S buffer |
+| 6 KiB | Playback with a 6 KiB I²S buffer |
 | 4 KiB | Playback with a 4 KiB I²S buffer |
-| 8 KiB + Wi-Fi | Playback with an 8 KiB I²S buffer and one extra SDK yield after each audio pump |
+| 6 KiB + Wi-Fi | Playback with a 6 KiB I²S buffer and one extra SDK yield after each audio pump |
 
 Both I²S sizes are fixed for the trials. The MP3 input buffer stays at
-8 KiB for HTTP. Compare the rate after the first five
+8 KiB for HTTP in the full UI profile. Compare the rate after the first five
 seconds (`steady_Bps`) to reduce the effect of an initial burst. A 128 kbit/s
 station needs about 16,000 B/s. Heap, largest block and RSSI minima are
 sampled every 250 ms. Loop and audio percentages estimate wall time spent
@@ -103,21 +137,34 @@ Only one test can run at a time.
 
 ## Initialize and recover station storage
 
-During normal startup the radio tries to mount LittleFS up to three times,
-waiting 500 ms between attempts. A blank board initializes automatically.
-**If all three attempts fail, the radio formats LittleFS without prompting,
-even if it contains data.** This erases the station list, its local backup,
-the language and station selection. A transient fault can also trigger
-this behavior. The OLED shows initialization during formatting. If formatting
-or the subsequent mount fails, the radio reports a storage error.
+The 4 MiB NodeMCU build reserves the range 0x210000–0x21DFFF inside the
+former filesystem partition. Do not upload a filesystem image. There is
+no filesystem mount or format operation. A blank chip starts with no stations.
 
-The radio checks the length and checksum of each uploaded list by reading
-back the temporary file in small steps. It keeps the previous valid list
-as `/stations.bak`. If the primary file is missing or malformed, the radio
-uses the backup directly. Choose Save in the browser to restore it. If both
-copies are unreadable but LittleFS mounts, add stations and save a new list.
-A deliberately empty list is valid. The upload checksum only covers the
-write and readback. Startup checks the file structure and individual rows.
+Two 24 KiB slots at 0x210000 and 0x216000 hold the TSV data. The editor
+writes the inactive slot, verifies its contents in chunks and writes the
+16-byte header last. This header contains the YAR1 signature, generation,
+length and CRC32 over the first three fields and the TSV. Startup checks
+the newest list first and falls back to the other slot on failure. An
+empty list is valid. Two 4 KiB sectors at 0x21C000 and 0x21D000 hold
+16-byte preference records with a generation, URL hash, language and CRC32.
+The previous sector stays intact while the next one is erased.
+
+Before upgrading from LittleFS, export the list and import it in the full UI
+after flashing. Alternatively, use [migrate_stations.py](migrate_stations.py)
+on the computer with the previous 4m2m layout and a blank destination range.
+Keep the partition dump private. It can include stream URLs with credentials.
+The following example uses esptool.py 3 and COM3.
+
+```sh
+python -m pip install littlefs-python
+esptool.py --chip esp8266 --port COM3 read_flash 0x200000 0x1fa000 old.bin
+python migrate_stations.py old.bin stations.bin
+esptool.py --chip esp8266 --port COM3 write_flash 0x0 .pio/build/nodemcuv2/firmware.bin 0x210000 stations.bin
+```
+
+Only write the station image once during migration. Subsequent uploads
+use the program alone. Older firmware can overwrite raw station data.
 
 ## Back up and import stations
 
@@ -197,11 +244,11 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | [network.cpp](src/network.cpp) | Smartphone setup portal, DHCP, mDNS and clock synchronization |
 | [audio.cpp](src/audio.cpp), [stream.h](src/stream.h), [stream_tcp.h](src/stream_tcp.h) | Raw TCP, HTTP, ICY metadata, MP3 ring buffer, decoder and I²S |
 | [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 21 characters each |
-| [stations.cpp](src/stations.cpp) | Station list, current selection and language in LittleFS |
+| [stations.cpp](src/stations.cpp) | Flash slots for stations and a journal for selection and language |
 | [webserver.cpp](src/webserver.cpp), [index.html](web/index.html) | HTTP requests and browser interface |
 | [embed.py](embed.py) | Compress the web interface, exclude the duplicate decoder and check available IRAM |
 
-## Cooperative scheduler
+## Cooperative scheduler with the full UI
 
 `main.cpp` calls `audioLoop()` before each of the following tasks in order.
 The time budgets are targets to verify during playback. The cooperative
@@ -217,8 +264,9 @@ scheduler cannot interrupt a running task. DNS lookups and flash access can temp
 
 The lwIP higher bandwidth profile uses a TCP MSS of 1460 bytes. Plain
 audio reads go directly into contiguous free ring space, up to 1460 bytes
-per pass. Headers, HTTP chunks and ICY metadata use the 384-byte parser. The decoder reads only from this buffer and waits for at least
-1,536 bytes before decoding a new frame. If the buffer runs low, the radio
+per pass. Headers, HTTP chunks and ICY metadata use the 384-byte parser. The decoder normally looks ahead
+1,536 bytes. Under pressure it accepts a complete MPEG-1 Layer III frame
+with eight bytes of lookahead for libmad. If the buffer runs low, the radio
 refills it before resuming playback. After a stream failure the retry delays are 5, 10, 20, 40 and then
 60 seconds. A decoded frame or manual station selection resets the delay.
 A 300 ms pause after selection lets you skip across stations.
@@ -227,9 +275,10 @@ The HTTP response header has a 10 s deadline and a 16 KiB limit. The first
 frame must decode within 15 s after the headers. Further frames have a 10 s
 deadline even during refills. Socket inactivity has a separate 9 s limit.
 DNS and TCP setup run in separate passes. The TCP handshake runs
-asynchronously with a 2.5 s deadline. The receive callback queues lwIP
-buffers without copying. Reads release the consumed bytes and return
-receive window credit through `tcp_recved()`. The web editor continues
+asynchronously with a 2.5 s deadline. The receive callback copies payload into a
+4,380-byte FIFO and immediately releases the packet. Only reads from this
+FIFO return window credit through `tcp_recved()`. Playback starts with a full
+MP3 ring and up to 500 ms of additional waiting for two MSS in the FIFO. The web editor continues
 to use the Arduino server and client classes. The web editor limits request
 headers to 4 KiB and 3 s, with 15 s for the entire exchange.
 
@@ -240,11 +289,18 @@ the theoretical playback times for full buffers are as follows.
 
 | Buffer | Size | Playback time |
 |---|---:|---:|
-| MP3 over HTTP | 8 KiB | 512 ms |
-| Decoded PCM | 8 KiB | 46.4 ms |
+| MP3 over HTTP, audio only | 17 KiB | 1,088 ms |
+| MP3 over HTTP, full UI | 8 KiB | 512 ms |
+| TCP FIFO, before HTTP parsing | 4,380 bytes | up to 273.8 ms |
+| Decoded PCM | 6 KiB | 34.8 ms |
+
+[SampleClock](src/sample_clock.h) uses linear interpolation to match the
+MP3 sample clock to the actual I²S divider rate. Without this correction
+a 48 kHz stream would lose about 26 buffered bytes per second at the
+48,076.9 Hz hardware clock.
 
 The project compiles [the I²S driver](src/radio_i2s.cpp) directly from source.
-It is based on the ESP8266 Arduino Core 3.1.2 driver. This TX-only driver reserves 16 DMA blocks of 128 stereo pairs each
+It is based on the ESP8266 Arduino Core 3.1.2 driver. This TX-only driver reserves 16 DMA blocks of 96 stereo pairs each
 plus the channel state and descriptors in static DRAM. It clears and reuses
 them at each start. The small-DMA diagnostic uses 64 pairs per descriptor
 while retaining the full allocation. `dma_bytes` reports active capacity.
@@ -273,11 +329,12 @@ Three arrays of 32-bit values used by libmad occupy spare
 PlatformIO compiles the [local libmad sources](src/libmad) from ESP8266Audio
 2.4.3. The public header uses [frame.h](src/libmad/frame.h) for the same
 pointer layout as the C decoder. The radio attaches all three arrays before
-initialization. `embed.py` skips the dependency's duplicate libmad C files
-and checks after linking
-that at least 18,432 bytes of IRAM remain available for the decoder.
+initialization. In the audio-only profile the right synthesis filter also
+lives in IRAM. `embed.py` skips the dependency's duplicate libmad C files
+and verifies the required IRAM after linking (20,480 bytes for audio only,
+18,432 bytes for the full UI).
 
-The MP3 decoder, HTTP transport state and 8 KiB MP3 ring storage are static.
+The MP3 decoder, HTTP transport state and MP3 ring storage are static.
 The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
 PlatformIO's static RAM figure includes the ring and DMA storage.
 The network and portal libraries also allocate RAM at runtime. The firmware sends a diagnostic
@@ -308,9 +365,9 @@ of the 19,600 bytes of spare IRAM.
 
 Run `./test/run.sh` from `Firmware` on Linux with g++ and the address and
 undefined behavior sanitizers. The tests compile the actual button, station, web
-and audio modules. In-memory files, sockets, a simulated clock, synthetic
+and audio modules. Simulated NOR flash, sockets, a simulated clock, synthetic
 decoder output and simulated I²S exercise recovery logic. The tests cover
-failed mounts, backup fallback, interrupted replacement, corrupt readback,
+flash I/O failures, journal rotation, backup fallback, interrupted replacement, corrupt readback,
 maximum list size, slow requests, redirects, TCP timeouts, timer rollover
 and invalid streams. They cannot validate flash hardware, real Wi-Fi, decoder
 performance or DMA timing.
@@ -335,9 +392,8 @@ Earlier PC simulations reported the following results for the original firmware.
 
 - [ ] **Recovery** — Use a spare board or backed-up flash for power-loss tests.
   Interrupt list updates, boot with a damaged primary list and verify the
-  backup and web editor. Check that successful mounts preserve storage.
-  On blank flash verify automatic setup. After three mount failures expect
-  a single format attempt per boot. Restore the list from an exported TSV.
+  backup and web editor. Check the retained preferences across a journal
+  sector change. Restore the list from an exported TSV on a blank board.
 - [ ] **Endurance** — Run HTTP for 72 hours.
   Switch stations repeatedly while logging resets,
   minimum heap, largest free block, stack reserve and audio dropouts.

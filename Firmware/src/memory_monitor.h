@@ -4,6 +4,7 @@
 
 void monitorMemory();
 #ifdef ARDUINO
+void radioReport(const char *format, ...);
 void recordRing(size_t bytes, size_t capacity);
 #else
 inline void recordRing(size_t, size_t) {}

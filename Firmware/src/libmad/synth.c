@@ -72,10 +72,11 @@ void mad_synth_mute(struct mad_synth *synth) {
     stackenter(__FUNCTION__, __FILE__, __LINE__);
 
     for (ch = 0; ch < 2; ++ch) {
+        mad_filter *filter = ch ? synth->right : &synth->left;
         for (s = 0; s < 16; ++s) {
             for (v = 0; v < 8; ++v) {
-                synth->filter[ch][0][0][s][v] = synth->filter[ch][0][1][s][v] =
-                                                    synth->filter[ch][1][0][s][v] = synth->filter[ch][1][1][s][v] = 0;
+                (*filter)[0][0][s][v] = (*filter)[0][1][s][v] =
+                    (*filter)[1][0][s][v] = (*filter)[1][1][s][v] = 0;
             }
         }
     }
@@ -559,8 +560,11 @@ void dct32(mad_fixed_t const in[32], unsigned int slot,
 #  endif
 # endif
 
-static
-mad_fixed_t const D[17][32] PROGMEM = {
+// The NodeMCU linker collects .text.* from this C object in flash.
+// Keep the window next to dct32 and synth_full. A distant PROGMEM table
+// can evict the same hot instructions on each synthesis pass.
+static mad_fixed_t const D[17][32]
+    __attribute__((section(".text.radio_synth_window"), aligned(4))) = {
 # include "D.dat.h"
 };
 
@@ -589,7 +593,7 @@ enum mad_flow synth_full(struct mad_synth *synth, struct mad_frame const *frame,
     for (unsigned int start = startns; start < endns; start ++) {
         for (ch = 0; ch < nch; ++ch) {
             sbsample = &frame->sbsample[ch];
-            filter   = &synth->filter[ch];
+            filter   = ch ? synth->right : &synth->left;
             phase    = (synth->phase + start) % 16;
             pcm1     = synth->pcm.samples[ch];// + start * 32;
 
@@ -736,7 +740,7 @@ enum mad_flow synth_half(struct mad_synth *synth, struct mad_frame const *frame,
     for (unsigned int start = startns; start < endns; start ++) {
         for (ch = 0; ch < nch; ++ch) {
             sbsample = &frame->sbsample[ch];
-            filter   = &synth->filter[ch];
+            filter   = ch ? synth->right : &synth->left;
             phase    = (synth->phase + start) % 16;
             pcm1     = synth->pcm.samples[ch];// + start * 32;
 

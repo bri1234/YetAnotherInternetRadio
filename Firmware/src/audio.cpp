@@ -32,6 +32,7 @@ extern "C" {
 #include "test_mp3.h"
 
 #include "radio_dma.h"
+#include "sample_clock.h"
 
 Playback playback = Playback::Idle;
 bool muted;
@@ -39,10 +40,10 @@ char title[161];
 uint32_t underruns;
 AudioStats audioStats{};
 AudioMeasurements measurements{};
-size_t lowWater = 8192;
+size_t lowWater = StreamBufferBytes;
 
 namespace {
-uint8_t ringStorage[8192];
+uint8_t ringStorage[StreamBufferBytes];
 Mp3Ring ring;
 StreamBody body;
 AudioOutputI2S output;
@@ -55,7 +56,6 @@ RetryDelay backoff;
 size_t headerBytes;
 bool outputOn;
 IPAddress address;
-char target[MaxUrl + 1];
 uint8_t redirects;
 uint32_t localStart, localFrames, localErrors, localEmpty;
 uint32_t testFrames, testErrors, testEmpty, testBytes;
@@ -98,8 +98,8 @@ struct Trial {
 
 bool beginOutput() {
     if (outputOn) return true;
-    // The small-DMA comparison uses only half of each preallocated block.
-    // HTTP and HTTPS always use the full block regardless of free heap.
+    // The small-DMA comparison uses 64 words per block.
+    // Normal playback uses all preallocated descriptors.
     radioDmaWords = trial.mode == StreamTest::Small ? 64 : RadioDmaMaxWords;
     if (!output.begin()) return false;
     outputOn = true;
@@ -118,17 +118,22 @@ struct StreamCounters {
     uint8_t expected[4];
     bool compareNext;
 
-    // Check MPEG-1 Layer III framing before libmad can resynchronize.
-    // Compare the same four bytes across consecutive reads of the ring.
-    unsigned inspect(const uint8_t *p, size_t size) {
-        if (compareNext && memcmp(expected, p, sizeof(expected))) ++ringChanges;
-        compareNext = false;
+    static unsigned frameBytes(const uint8_t *p) {
         if (p[0] != 0xff || (p[1] & 0xfe) != 0xfa) return 0;
         static const uint16_t kbps[] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
         static const uint16_t hz[] = {44100,48000,32000,0};
         unsigned rate = hz[(p[2] >> 2) & 3], br = kbps[p[2] >> 4];
         if (!rate || !br) return 0;
-        unsigned next = 144000U * br / rate + ((p[2] >> 1) & 1);
+        return 144000U * br / rate + ((p[2] >> 1) & 1);
+    }
+
+    // Check MPEG-1 Layer III framing before libmad can resynchronize.
+    // Compare the same four bytes across consecutive reads of the ring.
+    unsigned inspect(const uint8_t *p, size_t size) {
+        if (compareNext && memcmp(expected, p, sizeof(expected))) ++ringChanges;
+        compareNext = false;
+        const unsigned next = frameBytes(p);
+        if (!next) return 0;
         if (next + 4 > size) return next;
         ++checked;
         if (p[next] != 0xff || (p[next+1] & 0xfe) != 0xfa ||
@@ -194,215 +199,9 @@ void finishTrial(Outcome outcome) {
     trial.mode = StreamTest::Off;
 }
 
-/// Aligned libmad scratch arrays placed in the extra IRAM.
-struct Workspace {
-    mad_fixed_t subbands[2][36][32];
-    mad_fixed_t overlap[2][32][18];
-    mad_fixed_t spectral[576 * 2];
-};
-static_assert(sizeof(Workspace) == 18432, "Unexpected decoder word size");
-
-/// MP3 frame and synthesis state retained across audio passes.
-/// Direct libmad calls let the decoder wait for buffered data when the stream stalls.
-struct Decoder {
-    mad_frame frame;
-    mad_synth synth;
-    mad_stream stream;
-    uint8_t input[1536];
-    unsigned block, blocks, sample;
-    uint32_t lastBlockUs;
-    bool dmaWasLow;
-
-    // Compare adjacent left samples from each synthesis block without altering playback.
-    // The rolling report covers 1024 blocks (about 680 ms at 48 kHz).
-    void compareByteOrder(int16_t first, int16_t second) {
-        static uint32_t count, delta, swapped;
-        delta += std::abs(int(second) - int(first));
-        const int16_t a = int16_t(__builtin_bswap16(uint16_t(first)));
-        const int16_t b = int16_t(__builtin_bswap16(uint16_t(second)));
-        swapped += std::abs(int(b) - int(a));
-        if (++count == 1024) {
-            measurements.delta = delta / count;
-            measurements.swappedDelta = swapped / count;
-            count = delta = swapped = 0;
-        }
-    }
-
-    // Sample the queue in the main loop, never from an interrupt. Count one
-    // low-water event per transition and exclude startup and MP3 refills.
-    void checkOutput(bool afterDecode = false) {
-        const bool low = i2s_is_empty();
-        if (lastBlockUs && low && !dmaWasLow) {
-            ++measurements.dmaLow;
-            if (afterDecode) {
-                ++measurements.dmaAfterDecode;
-            }
-        }
-        dmaWasLow = low;
-    }
-
-    /// Reinitialize libmad and attach the workspace before opening a stream.
-    void reset() {
-        // The extra IRAM is accessed only through aligned 32-bit words.
-        auto *work = new (MMU_SEC_HEAP) Workspace;
-        frame.sbsample = work->subbands;
-        frame.overlap = work->overlap;
-        frame.xr_raw = work->spectral;
-        mad_stream_init(&stream);
-        mad_frame_init(&frame);
-        mad_synth_init(&synth);
-        block = blocks = sample = 0;
-        lastBlockUs = 0;
-        dmaWasLow = false;
-    }
-
-    bool frameDone() const {
-        return block == blocks && sample >= synth.pcm.length;
-    }
-
-    /// Decode at most one new frame and feed I²S until the DMA queue is full.
-    void pump() {
-        checkOutput();
-        if (frameDone()) {
-            if (ring.size() < sizeof(input)) {
-                ++underruns;
-                lastBlockUs = 0;
-                playback = Playback::Buffering;
-                return;
-            }
-            ring.peek(input, sizeof(input));
-            counters.inspect(input, sizeof(input));
-            size_t skip = 0;
-            while (skip + 1 < sizeof(input) &&
-                   (input[skip] != 0xff || (input[skip + 1] & 0xe0) != 0xe0)) {
-                ++skip;
-            }
-            if (skip) {
-                ++measurements.syncSkips;
-                ++audioStats.decodeErrors;
-                counters.discarded += skip;
-                ring.drop(skip);
-                return;
-            }
-            mad_stream_buffer(&stream, input, sizeof(input));
-            const uint32_t decodeStart = micros();
-            bool ok = mad_frame_decode(&frame, &stream) == 0;
-            const uint32_t duration = micros() - decodeStart;
-            timing.decoding += duration;
-            ++timing.calls;
-            checkOutput(true);
-            measurements.maxDecodeUs = std::max(measurements.maxDecodeUs, duration);
-            size_t consumed = stream.next_frame ? stream.next_frame - input : 0;
-            if (!consumed || consumed > sizeof(input)) {
-                consumed = 1;
-            }
-            if (consumed + sizeof(counters.expected) <= sizeof(input)) {
-                memcpy(counters.expected, input + consumed, sizeof(counters.expected));
-                counters.compareNext = true;
-            }
-            ring.drop(consumed);
-            if (!ok) {
-                counters.discarded += consumed;
-                measurements.lastMadError = stream.error;
-                ++audioStats.decodeErrors;
-                return;
-            }
-            counters.consumed += consumed;
-            // Check the next sync word at libmad's predicted boundary before resync.
-            if (consumed + 1 < sizeof(input) &&
-                (input[consumed] != 0xff || (input[consumed + 1] & 0xe0) != 0xe0)) {
-                ++counters.badBoundaries;
-                counters.lastBadOffset = counters.consumed + counters.discarded;
-            }
-            progress.frame(millis());
-            backoff.reset();
-            ++measurements.frames;
-            measurements.rate = frame.header.samplerate;
-            output.SetRate(frame.header.samplerate);
-            blocks = MAD_NSBSAMPLES(&frame.header);
-            block = 0;
-        }
-        for (;;) {
-            if (sample >= synth.pcm.length) {
-                if (block == blocks) {
-                    return;
-                }
-                mad_synth_frame_onens(&synth, &frame, block++);
-                sample = 0;
-            }
-            auto &pcm = synth.pcm;
-            int16_t pair[2] = {0, 0};
-            if (!muted || playback == Playback::TestMp3) {
-                pair[0] = pcm.samples[0][sample];
-                pair[1] = pcm.samples[pcm.channels == 1 ? 0 : 1][sample];
-            }
-            if (!output.ConsumeSample(pair)) {
-                return;
-            }
-            if (sample == 0) {
-                const uint32_t nowUs = micros();
-                if (lastBlockUs) {
-                    measurements.maxBlockGapUs = std::max(measurements.maxBlockGapUs,
-                                                          nowUs - lastBlockUs);
-                }
-                lastBlockUs = nowUs;
-            } else if (sample == 1) {
-                compareByteOrder(pcm.samples[0][0], pcm.samples[0][sample]);
-            }
-            ++measurements.pairs;
-            ++sample;
-        }
-    }
-};
-Decoder decoder;
-
-void releaseSocket() {
-    transport.stop();
-    stage = Stage::Resolve;
-}
-
-/// Stop I²S and clear the connection, metadata and buffered stream data.
-void stopAudio() {
-    if (playback == Playback::TestMp3) {
-        testFrames = measurements.frames - localFrames;
-        testErrors = audioStats.decodeErrors - localErrors;
-        testEmpty = radioDmaEmpty - localEmpty;
-        testBytes = radioDmaWords * 64;
-    }
-    if (outputOn) {
-        output.stop();
-    }
-    outputOn = false;
-    releaseSocket();
-    title[0] = 0;
-    ring.clear();
-    target[0] = 0;
-    redirects = 0;
-}
-
-/// Stop playback and back off before reconnecting.
-void retry(Playback reason = Playback::Retry, const __FlashStringHelper *error = nullptr) {
-    finishTrial(Outcome::Failed);
-    ++audioStats.retries;
-    audioStats.lastError = error ? error : reason == Playback::Memory ? F("memory") : F("stream");
-    stopAudio();
-    playback = reason;
-    retryAt = millis() + backoff.next();
-}
-
-/// Prepare the decoder and reset the ring over its static storage.
-bool prepareDecoder(bool smallRing) {
-    if (MMU_SEC_HEAP_SIZE < sizeof(Workspace)) {
-        return false;
-    }
-    // Keep the 3 KiB limit of the local test in the same 8 KiB allocation.
-    ring.begin(ringStorage, smallRing ? 3072 : sizeof(ringStorage));
-    if (trial.mode != StreamTest::Network) decoder.reset();
-    return true;
-}
-
 /// Incremental parser for the response status and the headers needed for playback.
 struct Headers {
+    char target[MaxUrl + 1];
     int code;
     uint32_t interval;
     bool chunked;
@@ -443,7 +242,249 @@ struct Headers {
             }
         }
     }
-} headers;
+};
+
+// The HTTP parser finishes before any frame is inspected. Activate the
+// input array on HTTP 200 or local playback, and the parser again on stop.
+union Scratch {
+    Headers headers;
+    uint8_t input[1536];
+} scratch{};
+static_assert(sizeof(Headers) <= sizeof(scratch.input), "HTTP scratch grew");
+
+/// Aligned libmad scratch arrays placed in the extra IRAM.
+struct Workspace {
+    mad_fixed_t subbands[2][36][32];
+    mad_fixed_t overlap[2][32][18];
+    mad_fixed_t spectral[576 * 2];
+#if RADIO_AUDIO_ONLY
+    mad_filter right;
+#endif
+};
+#if !RADIO_AUDIO_ONLY
+// The full UI links more interrupt code into IRAM.
+mad_filter rightFilter;
+#endif
+static_assert(sizeof(Workspace) == (RADIO_AUDIO_ONLY ? 20480 : 18432), "Unexpected decoder word size");
+
+/// MP3 frame and synthesis state retained across audio passes.
+/// Direct libmad calls let the decoder wait for buffered data when the stream stalls.
+struct Decoder {
+    mad_frame frame;
+    mad_synth synth;
+    mad_stream stream;
+    unsigned block, blocks, sample;
+    SampleClock clock;
+    unsigned sourceRate;
+    uint32_t lastBlockUs;
+    bool dmaWasLow;
+
+    // Compare adjacent left samples from each synthesis block without altering playback.
+    // The rolling report covers 1024 blocks (about 680 ms at 48 kHz).
+    void compareByteOrder(int16_t first, int16_t second) {
+        static uint32_t count, delta, swapped;
+        delta += std::abs(int(second) - int(first));
+        const int16_t a = int16_t(__builtin_bswap16(uint16_t(first)));
+        const int16_t b = int16_t(__builtin_bswap16(uint16_t(second)));
+        swapped += std::abs(int(b) - int(a));
+        if (++count == 1024) {
+            measurements.delta = delta / count;
+            measurements.swappedDelta = swapped / count;
+            count = delta = swapped = 0;
+        }
+    }
+
+    // Sample the queue in the main loop, never from an interrupt. Count one
+    // low-water event per transition and exclude startup and MP3 refills.
+    void checkOutput(bool afterDecode = false) {
+        const bool low = i2s_is_empty();
+        if (lastBlockUs && low && !dmaWasLow) {
+            ++measurements.dmaLow;
+            if (afterDecode) {
+                ++measurements.dmaAfterDecode;
+            }
+        }
+        dmaWasLow = low;
+    }
+
+    /// Reinitialize libmad and attach the workspace before opening a stream.
+    void reset() {
+        // The extra IRAM is accessed only through aligned 32-bit words.
+        auto *work = new (MMU_SEC_HEAP) Workspace;
+        frame.sbsample = work->subbands;
+        frame.overlap = work->overlap;
+        frame.xr_raw = work->spectral;
+#if RADIO_AUDIO_ONLY
+        synth.right = &work->right;
+#else
+        synth.right = &rightFilter;
+#endif
+#ifdef ARDUINO
+        // Export the configured workspace size to the ELF post-link check.
+        asm volatile(".global radio_iram_bytes\n.set radio_iram_bytes, %0" :: "i"(sizeof(Workspace)));
+#endif
+        mad_stream_init(&stream);
+        mad_frame_init(&frame);
+        mad_synth_init(&synth);
+        sourceRate = 0;
+        block = blocks = sample = 0;
+        lastBlockUs = 0;
+        dmaWasLow = false;
+    }
+
+    bool frameDone() const {
+        return block == blocks && sample >= synth.pcm.length;
+    }
+
+    /// Decode at most one new frame and feed I²S until the DMA queue is full.
+    void pump() {
+        checkOutput();
+        if (frameDone()) {
+            auto &input = scratch.input;
+            // Keep the normal lookahead for synchronization and unknown
+            // formats. During a stall one complete MPEG-1 frame plus
+            // libmad's next-header guard is enough (392 bytes at 48 kHz).
+            const size_t count = std::min(ring.size(), sizeof(input));
+            ring.peek(input, count);
+            const unsigned length = count >= 4 ? StreamCounters::frameBytes(input) : 0;
+            if (count < sizeof(input) && (!length || count < length + MAD_BUFFER_GUARD)) {
+                ++underruns;
+                lastBlockUs = 0;
+                playback = Playback::Buffering;
+                return;
+            }
+            counters.inspect(input, count);
+            size_t skip = 0;
+            while (skip + 1 < count &&
+                   (input[skip] != 0xff || (input[skip + 1] & 0xe0) != 0xe0)) {
+                ++skip;
+            }
+            if (skip) {
+                ++measurements.syncSkips;
+                ++audioStats.decodeErrors;
+                counters.discarded += skip;
+                ring.drop(skip);
+                return;
+            }
+            mad_stream_buffer(&stream, input, count);
+            const uint32_t decodeStart = micros();
+            bool ok = mad_frame_decode(&frame, &stream) == 0;
+            const uint32_t duration = micros() - decodeStart;
+            timing.decoding += duration;
+            ++timing.calls;
+            checkOutput(true);
+            measurements.maxDecodeUs = std::max(measurements.maxDecodeUs, duration);
+            size_t consumed = stream.next_frame ? stream.next_frame - input : 0;
+            if (!consumed || consumed > count) {
+                consumed = 1;
+            }
+            if (consumed + sizeof(counters.expected) <= count) {
+                memcpy(counters.expected, input + consumed, sizeof(counters.expected));
+                counters.compareNext = true;
+            }
+            ring.drop(consumed);
+            if (!ok) {
+                counters.discarded += consumed;
+                measurements.lastMadError = stream.error;
+                ++audioStats.decodeErrors;
+                return;
+            }
+            counters.consumed += consumed;
+            // Check the next sync word at libmad's predicted boundary before resync.
+            if (consumed + 1 < count &&
+                (input[consumed] != 0xff || (input[consumed + 1] & 0xe0) != 0xe0)) {
+                ++counters.badBoundaries;
+                counters.lastBadOffset = counters.consumed + counters.discarded;
+            }
+            progress.frame(millis());
+            backoff.reset();
+            ++measurements.frames;
+            measurements.rate = frame.header.samplerate;
+            if (sourceRate != measurements.rate) {
+                sourceRate = measurements.rate;
+                output.SetRate(sourceRate);
+                clock.begin(sourceRate, i2s_get_real_rate());
+            }
+            blocks = MAD_NSBSAMPLES(&frame.header);
+            block = 0;
+        }
+        for (;;) {
+            if (sample >= synth.pcm.length) {
+                if (block == blocks) {
+                    return;
+                }
+                mad_synth_frame_onens(&synth, &frame, block++);
+                sample = 0;
+            }
+            auto &pcm = synth.pcm;
+            int16_t pair[2] = {0, 0};
+            if (!muted || playback == Playback::TestMp3) {
+                pair[0] = pcm.samples[0][sample];
+                pair[1] = pcm.samples[pcm.channels == 1 ? 0 : 1][sample];
+            }
+            if (!clock.write(output, pair[0], pair[1], measurements.pairs)) {
+                return;
+            }
+            if (sample == 0) {
+                const uint32_t nowUs = micros();
+                if (lastBlockUs) {
+                    measurements.maxBlockGapUs = std::max(measurements.maxBlockGapUs,
+                                                          nowUs - lastBlockUs);
+                }
+                lastBlockUs = nowUs;
+            } else if (sample == 1) {
+                compareByteOrder(pcm.samples[0][0], pcm.samples[0][sample]);
+            }
+            ++sample;
+        }
+    }
+};
+Decoder decoder;
+
+void releaseSocket() {
+    transport.stop();
+    stage = Stage::Resolve;
+}
+
+/// Stop I²S and clear the connection, metadata and buffered stream data.
+void stopAudio() {
+    if (playback == Playback::TestMp3) {
+        testFrames = measurements.frames - localFrames;
+        testErrors = audioStats.decodeErrors - localErrors;
+        testEmpty = radioDmaEmpty - localEmpty;
+        testBytes = radioDmaWords * 64;
+    }
+    if (outputOn) {
+        output.stop();
+    }
+    outputOn = false;
+    releaseSocket();
+    title[0] = 0;
+    ring.clear();
+    new (&scratch.headers) Headers{};
+    redirects = 0;
+}
+
+/// Stop playback and back off before reconnecting.
+void retry(Playback reason = Playback::Retry, const __FlashStringHelper *error = nullptr) {
+    finishTrial(Outcome::Failed);
+    ++audioStats.retries;
+    audioStats.lastError = error ? error : reason == Playback::Memory ? F("memory") : F("stream");
+    stopAudio();
+    playback = reason;
+    retryAt = millis() + backoff.next();
+}
+
+/// Prepare the decoder and reset the ring over its static storage.
+bool prepareDecoder(bool smallRing) {
+    if (MMU_SEC_HEAP_SIZE < sizeof(Workspace)) {
+        return false;
+    }
+    // The local test uses only the first 3 KiB.
+    ring.begin(ringStorage, smallRing ? 3072 : sizeof(ringStorage));
+    if (trial.mode != StreamTest::Network) decoder.reset();
+    return true;
+}
 
 void tcpFailure(err_t status) {
     if (status == ERR_MEM) return retry(Playback::Memory, F("tcp_mem"));
@@ -463,6 +504,8 @@ void httpsUnavailable() {
 }
 
 void connectSource() {
+    auto &headers = scratch.headers;
+    auto &target = headers.target;
     if (!target[0]) strcpy(target, station.url);
     if (!strncasecmp(target, "https://", 8)) return httpsUnavailable();
     if (strncasecmp(target, "http://", 7)) return retry();
@@ -502,7 +545,11 @@ void connectSource() {
     audioStats.connectMs = transport.connectMs();
     if (transport.error() != ERR_OK) return tcpFailure(transport.error());
     if (!transport.ready()) {
+#ifdef RADIO_TEST_REVERSE
+        if (audioStats.connectMs >= 60000) return retry(Playback::Retry, F("test_timeout"));
+#else
         if (audioStats.connectMs >= 2500) return retry(Playback::Retry, F("tcp_timeout"));
+#endif
         return;
     }
     memcpy(host, server, length); // Restore the optional port for the Host header.
@@ -521,6 +568,8 @@ void connectSource() {
 
 /// Follow a supported redirect or move a successful response into buffering.
 void finishHeaders() {
+    auto &headers = scratch.headers;
+    auto &target = headers.target;
     if (headers.code >= 300 && headers.code < 400 && headers.location[0] && redirects++ < 4) {
         const char *next = headers.location;
         if (*next == '/') {
@@ -553,8 +602,7 @@ void finishHeaders() {
         trial.result().heap = trial.result().largest = UINT32_MAX;
         sampleTrial();
     }
-    headers.clear(); // The body parser is configured before the headers are released.
-    target[0] = 0;
+    scratch.input[0] = 0;
     progress.begin(millis());
     playback = Playback::Buffering;
 }
@@ -575,13 +623,16 @@ void receiveStream() {
     if (available <= 0) {
         measurements.tcpMaxUs = std::max(measurements.tcpMaxUs, uint32_t(micros() - start));
         if (playback != Playback::Connecting) {
-            counters.update(millis(), 0, 0);
+            const uint32_t now = millis();
+            counters.update(now, 0, 0);
+            transport.refreshWindow(now - activity);
         }
         if (transport.finished() || millis() - activity > 9000) {
             retry(Playback::Retry, F("offline"));
         }
         return;
     }
+    auto &headers = scratch.headers;
     uint8_t data[384];
     const bool direct = playback != Playback::Connecting && body.plain();
     size_t count = std::min(space, size_t(available));
@@ -677,12 +728,13 @@ void reportPlayback() {
         static bool network;
         network = !network;
         if (network) {
-            Serial.printf_P(PSTR("ms=%u bytes=%u wait_ms=%u bad=%u changed=%u ring=%u rssi=%d\n"),
+            radioReport(PSTR("ms=%u bytes=%u wait_ms=%u bad=%u changed=%u ring=%u fifo=%u rssi=%d dec_us=%u pump=%u\n"),
                             last, counters.audio, counters.maxWait, counters.broken,
-                            counters.ringChanges, unsigned(ring.size()), int(WiFi.RSSI()));
+                            counters.ringChanges, unsigned(ring.size()), unsigned(transport.available()), int(WiFi.RSSI()),
+                            timing.average, timing.pumpPct);
             return;
         }
-        Serial.printf_P(PSTR("ms=%u hz=%u f=%u pcm=%u err=%u mad=%x skip=%u retry=%u refill=%u dma=%u wifi=%u\n"),
+        radioReport(PSTR("ms=%u hz=%u f=%u pcm=%u err=%u mad=%x skip=%u retry=%u refill=%u dma=%u wifi=%u\n"),
                         last, measurements.rate, measurements.frames, measurements.pairs,
                         audioStats.decodeErrors, measurements.lastMadError, measurements.syncSkips,
                         audioStats.retries, underruns, unsigned(radioDmaEmpty), wifiDrops);
@@ -777,6 +829,7 @@ bool testToneBegin() {
 bool startChannelTest(Playback channel) {
     if (channel == Playback::TestMp3) {
         audioSelect();
+        scratch.input[0] = 0;
         // Eight independent frames fit in the smaller compressed buffer.
         if (!prepareDecoder(true) || !testToneBegin()) {
             return false;
@@ -830,7 +883,7 @@ static void pumpAudio() {
     decoder.pump();
     // If the previous PCM tail fitted, decode the next frame before yielding.
     // Bound each pass to one decode so Wi-Fi and controls stay responsive.
-    if (pending && decoder.frameDone() && ring.size() >= sizeof(decoder.input)) {
+    if (pending && decoder.frameDone() && ring.size() >= sizeof(scratch.input)) {
         decoder.pump();
     }
     timing.record(start);
@@ -899,7 +952,7 @@ void audioLoop() {
         return;
     }
     if (transport.error() != ERR_OK) return tcpFailure(transport.error());
-    if (playback == Playback::Playing && ring.size() >= sizeof(decoder.input)) {
+    if (playback == Playback::Playing && ring.size() >= sizeof(scratch.input)) {
         pumpAudio();
         return receiveStream();
     }
@@ -907,8 +960,8 @@ void audioLoop() {
     if (trial.mode == StreamTest::Network && trial.running()) {
         // Use the idle decoder's input array only as scratch. Check MPEG-1
         // Layer III headers, then drain the payload without decoding or DMA.
-        if (ring.size() >= sizeof(decoder.input)) {
-            auto &data = decoder.input;
+        if (ring.size() >= sizeof(scratch.input)) {
+            auto &data = scratch.input;
             ring.peek(data, sizeof(data));
             size_t pos = 0;
             while (pos + 4 <= sizeof(data)) {
@@ -920,7 +973,11 @@ void audioLoop() {
         }
         return;
     }
-    if (playback == Playback::Buffering && ring.size() == ring.capacity()) {
+    // Include two additional full segments in the prefill. The FIFO
+    // remains drainable as soon as the decoder consumes its first frame.
+    if (playback == Playback::Buffering && ring.size() == ring.capacity() &&
+        (transport.available() >= TCP_WND - TCP_MSS || transport.finished() ||
+         millis() - activity >= 500)) {
         if (!outputOn && !beginOutput()) {
             return retry(Playback::Memory);
         }

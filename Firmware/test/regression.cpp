@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "audio.h"
 #include "stream.h"
+#include "stream_tcp.h"
+#include "sample_clock.h"
 #include "network.h"
 #include "recovery.h"
 #include <lwip/tcp.h>
@@ -37,45 +39,44 @@ string post(const string &rows) {
 }
 
 void storageTests() {
-    LittleFS.formatOK = false;
+    ESP.failRead = true;
     stationsBegin();
-    assert(!storageOK && LittleFS.attempts == 3 && LittleFS.formats == 1 && now == 1000);
-    LittleFS = {};
-    LittleFS.failures = 4;
+    assert(!storageOK);
+    ESP.failRead = false;
     stationsBegin();
-    assert(!storageOK && LittleFS.attempts == 4 && LittleFS.formats == 1);
-    LittleFS = {};
-    LittleFS.files[ListPath] = "Old\thttp://old\n";
-    stationsBegin([] { assert(LittleFS.attempts == 3 && LittleFS.formats == 0); });
-    assert(storageOK && LittleFS.formats == 1 && LittleFS.attempts == 4);
-    assert(!LittleFS.exists(ListPath) && now == 3000);
+    assert(storageOK && stationCount == 0 && listState == ListState::Normal);
     webBegin();
     const string a = "A\thttp://a:8000/radio\n", b = "B\thttp://b\n";
     const string get = "GET /stations HTTP/1.1\r\n\r\n";
     request(post(a), 204);
-    LittleFS.failures = 2;
-    LittleFS.attempts = 0;
     stationsBegin();
-    assert(LittleFS.attempts == 3 && now == 4000);
-    assert(LittleFS.formats == 1 && stationCount == 1);
+    assert(stationCount == 1 && string(station.name) == "A");
     request(post("bad\n"), 400);
-    LittleFS.corrupt = true;
+    request(post("X\thttp://missing-newline"), 400);
+    request(post(string("A\thttp://a") + char(0) + "b\n"), 400);
+    ESP.failErase = true;
     request(post(b), 500);
-    LittleFS.corrupt = false;
-    assert(LittleFS.files[ListPath] == a);
-    LittleFS.failInstall = true;
+    ESP.failErase = false;
+    ESP.corrupt = true;
     request(post(b), 500);
-    LittleFS.failInstall = false;
+    ESP.corrupt = false;
+    ESP.failHeader = true;
+    request(post(b), 500);
+    ESP.failHeader = false;
+    stationsBegin();
+    assert(stationCount == 1 && string(station.name) == "A");
+    request(post(b), 204);
+    ESP.flash[ESP.slot + 16] ^= 1;
     stationsBegin();
     assert(listState == ListState::Backup && stationCount == 1);
     request(get, 200);
     assert(web.output.find("X-Radio-Backup: 1") != string::npos &&
            web.output.find(a) != string::npos);
     request(post(b), 204);
-    LittleFS.files[ListPath].pop_back();
+    ESP.flash[ESP.slot + 12] ^= 1;
     stationsBegin();
     assert(listState == ListState::Backup && string(station.name) == "A");
-    LittleFS.files["/stations.bak"] = "bad";
+    ESP.flash[16] ^= 1;
     stationsBegin();
     assert(storageOK && listState == ListState::Damaged && stationCount == 0);
     request(get, 204);
@@ -83,7 +84,12 @@ void storageTests() {
     for (int i = 0; i < 50; ++i)
         rows += string(64, 'n') + "\thttp://" + string(377, 'x') + "\n";
     request(post(rows), 204);
+    stationsBegin();
     assert(stationCount == 50);
+    changeStation(-1);
+    assert(stationNumber == 50 && strlen(station.url) == MaxUrl);
+    request(get, 200);
+    assert(web.output.substr(web.output.find("\r\n\r\n") + 4) == rows);
     request(post(rows + a), 400);
     request(post(""), 204);
     stationsBegin();
@@ -105,7 +111,28 @@ void storageTests() {
         webserverLoop();
         now += 4000;
     }
-    assert(!web.live && LittleFS.files[ListPath] == a);
+    assert(!web.live);
+    stationsBegin();
+    assert(string(station.name) == "A");
+    request(post(a + b), 204);
+    changeStation(1);
+    now += 3001;
+    stationsLoop();
+    assert(setLanguage(true));
+    stationsBegin();
+    assert(english && stationNumber == 2);
+    request(post(b + a), 204);
+    assert(stationNumber == 1 && string(station.name) == "B");
+    for (int i = 0; i < 520; ++i) assert(setLanguage(!english));
+    ESP.corrupt = true;
+    assert(!setLanguage(false));
+    ESP.corrupt = false;
+    stationsBegin();
+    assert(english && stationNumber == 1 && string(station.name) == "B");
+    assert(setLanguage(false));
+    request(post(a), 204);
+    stationsBegin();
+    assert(!english && string(station.name) == "A");
 }
 
 void connectRadio() {
@@ -170,7 +197,7 @@ void audioTests() {
     assert(web.output.find("pre_bad=0 ") != string::npos);
     assert(web.output.find("ring_changes=0") != string::npos);
     assert(web.output.find("wifi_max_us=") != string::npos);
-    assert(web.output.find("dma_bytes=8192 ") != string::npos);
+    assert(web.output.find("dma_bytes=6144 ") != string::npos);
     for (int i = 0; i < 35; i++)
         audioLoop();
     assert(playback == Playback::Buffering);
@@ -182,7 +209,7 @@ void audioTests() {
     assert(playback == Playback::Retry && string(audioStats.lastError) == "frames");
     connectRadio();
     streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
-    for (int i = 0; i < 24; ++i)
+    for (int i = 0; i < 32; ++i)
         streamSocket.input += (i == 1 ? "BAD" : "\xff\xfb\x94") + string(381, 'A');
     for (int i = 0; i < 12; ++i) audioLoop();
     request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
@@ -190,7 +217,81 @@ void audioTests() {
     audioSelect();
 }
 
+void fifoTests() {
+    StreamTcp tcp;
+    ip_addr_t address{};
+    assert(tcp.open(&address, 80) == ERR_OK);
+    streamSocket.input = "short";
+    deliverStream();
+    assert(mockPcb.flags & TF_ACK_NOW);
+    uint8_t bytes[509];
+    assert(tcp.read(bytes, sizeof(bytes)) == 5);
+    string expected;
+    for (unsigned i = 0; i < 10 * TCP_WND; ++i) expected += char(i % 251);
+    streamSocket.input = expected;
+    string received;
+    while (received.size() < expected.size()) {
+        deliverStream();
+        assert(tcp.available() == mockPcb.outstanding && tcp.available() <= TCP_WND);
+        if (tcp.available() == TCP_WND) {
+            // Refusal must leave the entire packet with lwIP and the FIFO unchanged.
+            pbuf packet{"abc", 3};
+            assert(mockPcb.recv(mockPcb.arg, &mockPcb, &packet, ERR_OK) == ERR_MEM);
+            assert(tcp.available() == TCP_WND);
+        }
+        auto n = tcp.read(bytes, sizeof(bytes));
+        assert(n && mockPcb.outstanding == tcp.available());
+        received.append(reinterpret_cast<char *>(bytes), n);
+    }
+    assert(received == expected && !mockPcb.outstanding);
+    mockPcb.flags = 0;
+    tcp.refreshWindow(249);
+    assert(!mockPcb.flags);
+    tcp.refreshWindow(250);
+    assert(mockPcb.flags & TF_ACK_NOW);
+    mockPcb.flags = 0;
+    tcp.refreshWindow(1000);
+    assert(!mockPcb.flags && !mockPcb.outstanding);
+    tcp.stop();
+}
+
+void clockTests() {
+    struct Sink {
+        bool busy = true;
+        bool ConsumeSample(int16_t *pair) {
+            busy = !busy;
+            if (busy) return false;
+            assert(pair[0] == -32768 && pair[1] == 32767);
+            return true;
+        }
+    } sink;
+    // Include both directions of divider error and a full DMA queue on retries.
+    for (unsigned rate : {44100U, 48000U}) {
+        const float actual = 5000000.f / (rate == 44100 ? 114 : 104);
+        SampleClock clock;
+        clock.begin(rate, actual);
+        uint32_t pairs = 0;
+        for (unsigned i = 0; i < rate; ++i) {
+            while (!clock.write(sink, -32768, 32767, pairs)) {}
+        }
+        assert(std::abs(double(pairs) - actual) < 2);
+    }
+}
+
 void rawStreamTests() {
+    // At 48 kHz, the last frame needs 384 bytes and the next eight bytes.
+    const string frame = "\xff\xfb\x94" + string(381, 'A');
+    for (unsigned guard : {7U, 8U}) {
+        connectRadio();
+        const auto initial = measurements.frames;
+        streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
+        for (int i = 0; i < 32; ++i) streamSocket.input += frame;
+        streamSocket.input += frame.substr(0, guard);
+        for (int i = 0; i < 64; ++i) audioLoop();
+        assert(playback == Playback::Buffering);
+        assert(measurements.frames - initial == (guard == 8 ? 32U : 31U));
+    }
+
     connectRadio();
     streamSocket.input = "HTTP/1.1 302 Found\r\nLocation: https://b/live\r\n\r\n";
     audioLoop();
@@ -221,9 +322,9 @@ void rawStreamTests() {
     connectRadio();
     streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n" + string(9000, 'x');
     audioLoop();
-    assert(mockPcb.outstanding == 5840 - 384);
+    assert(mockPcb.outstanding == TCP_WND - 384);
     audioLoop();
-    assert(mockPcb.outstanding == 5840 - 1460);
+    assert(mockPcb.outstanding == TCP_WND - 1460);
     auto failed = mockPcb.error;
     void *arg = mockPcb.arg;
     mockPcb = {};
@@ -303,7 +404,7 @@ void localTest() {
     audioLoop();
     assert(playback == Playback::Idle && muted);
     request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
-    assert(web.output.find("test_frames=100 test_errors=0 test_empty=0 test_dma_bytes=8192") != string::npos);
+    assert(web.output.find("test_frames=100 test_errors=0 test_empty=0 test_dma_bytes=6144") != string::npos);
 }
 
 void receptionTests() {
@@ -370,7 +471,7 @@ void streamTests() {
             assert(line.find("dma=0 frames=0 errors=0") != string::npos);
             assert(line.find("checked=0 ") == string::npos && line.find("bad=0 ") != string::npos);
         } else {
-            assert(line.find(mode == 3 ? "dma=4096 " : "dma=8192 ") != string::npos);
+            assert(line.find(mode == 3 ? "dma=4096 " : "dma=6144 ") != string::npos);
             assert(line.find("frames=0 ") == string::npos);
         }
     }
@@ -401,7 +502,21 @@ void startupTests() {
     now = 0;
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        auto image = fopen(argv[1], "rb");
+        assert(image && fread(ESP.flash.data(), 1, ESP.flash.size(), image) == ESP.flash.size());
+        assert(fgetc(image) == EOF);
+        fclose(image);
+        stationsBegin();
+        assert(storageOK && listState != ListState::Damaged);
+        printf("Migrated image: stations=%u selected=%u backup=%d english=%d\n",
+               stationCount, stationNumber, listState == ListState::Backup, english);
+        ESP.flash.fill(255);
+        stationsBegin();
+    }
+    clockTests();
+    fifoTests();
     startupTests();
     receptionTests();
     storageTests();

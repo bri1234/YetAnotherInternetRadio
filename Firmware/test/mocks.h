@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
-#include <map>
+#include <array>
 #include <memory>
 #include <string>
 
@@ -25,6 +25,7 @@ inline int digitalRead(int pin) { return !(pressed & (1U << pin)); }
 inline uint32_t now;
 inline uint32_t micros() { return now * 1000; }
 inline bool dmaLow;
+inline float i2s_get_real_rate() { return 44100; }
 inline bool i2s_is_empty() { return dmaLow; }
 inline uint32_t millis() {
     return now;
@@ -32,88 +33,6 @@ inline uint32_t millis() {
 inline void delay(uint32_t ms) { now += ms; }
 inline void yield() {}
 inline const uint8_t page[] = {42};
-
-struct File {
-    std::string *data = nullptr;
-    size_t pos = 0;
-    operator bool() const {
-        return data;
-    }
-    void close() {
-        data = nullptr;
-    }
-    size_t position() const {
-        return pos;
-    }
-    bool seek(size_t p) {
-        pos = p;
-        return p <= size();
-    }
-    size_t size() const {
-        return data->size();
-    }
-    int read() {
-        return pos == size() ? -1 : uint8_t((*data)[pos++]);
-    }
-    int read(uint8_t *dst, size_t n) {
-        n = std::min(n, size() - pos);
-        memcpy(dst, data->data() + pos, n);
-        pos += n;
-        return n;
-    }
-    size_t write(const uint8_t *src, size_t n) {
-        data->append(reinterpret_cast<const char *>(src), n);
-        pos += n;
-        return n;
-    }
-};
-using LittleFSConfig = bool;
-struct FakeFS {
-    std::map<std::string, std::string> files;
-    bool mount = false, failInstall = false, corrupt = false;
-    int formats = 0, attempts = 0, failures = 0;
-    bool formatOK = true;
-    bool setConfig(bool automatic) {
-        assert(!automatic);
-        return true;
-    }
-    bool begin() {
-        ++attempts;
-        if (failures > 0) {
-            --failures;
-            return false;
-        }
-        return mount;
-    }
-    bool format() {
-        ++formats;
-        if (!formatOK) {
-            return false;
-        }
-        files.clear();
-        return mount = true;
-    }
-    bool exists(const char *p) {
-        return files.count(p);
-    }
-    File open(const char *p, const char *mode) {
-        if (*mode == 'w')
-            files[p].clear();
-        else if (!exists(p))
-            return {};
-        else if (corrupt && !strcmp(p, "/incoming.tmp"))
-            files[p][0] ^= 1;
-        return {&files[p]};
-    }
-    bool rename(const char *a, const char *b) {
-        if (!exists(a) || (failInstall && !strcmp(a, "/incoming.tmp")))
-            return false;
-        files[b] = files[a];
-        files.erase(a);
-        return true;
-    }
-};
-inline FakeFS LittleFS;
 
 struct MockAddress {};
 struct IPAddress {
@@ -130,6 +49,36 @@ struct FakeWifi {
 };
 inline FakeWifi WiFi;
 struct FakeESP {
+    static constexpr unsigned base = 0x210000, slot = 6 * 4096;
+    std::array<uint8_t, 14 * 4096> flash;
+    bool failRead = false, corrupt = false, failHeader = false, failErase = false;
+    FakeESP() { flash.fill(255); }
+    unsigned getFlashChipRealSize() { return 0x400000; }
+    bool flashEraseSector(uint32_t sector) {
+        size_t pos = sector * 4096 - base;
+        assert(pos <= flash.size() - 4096);
+        if (failErase) return false;
+        memset(&flash[pos], 255, 4096);
+        return true;
+    }
+    bool flashRead(uint32_t addr, void *dst, size_t n) {
+        assert(!(addr % 4) && addr >= base && addr - base <= flash.size() - n);
+        if (failRead) return false;
+        memcpy(dst, &flash[addr - base], n);
+        return true;
+    }
+    bool flashWrite(uint32_t addr, const void *data, size_t n) {
+        assert(!(addr % 4) && !(n % 4) && !(uintptr_t(data) % 4));
+        assert(addr >= base && addr - base <= flash.size() - n);
+        if (failHeader && (addr == base || addr == base + slot)) return false;
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t &v = flash[addr - base + i];
+            assert(v == 255);
+            v = static_cast<const uint8_t *>(data)[i];
+        }
+        if (corrupt) flash[addr - base] ^= 1;
+        return true;
+    }
     unsigned heap = 30000;
     unsigned getFreeHeap() {
         return heap;
@@ -204,6 +153,7 @@ struct WiFiServer {
     }
 };
 // The decoder and DMA are stand-ins. Only a synthetic sync word succeeds.
+constexpr size_t MAD_BUFFER_GUARD = 8;
 using mad_fixed_t = int32_t;
 struct mad_frame {
     mad_fixed_t (*sbsample)[36][32], (*overlap)[32][18], *xr_raw;
@@ -211,7 +161,9 @@ struct mad_frame {
         int samplerate;
     } header;
 };
+using mad_filter = mad_fixed_t[2][2][16][8];
 struct mad_synth {
+    mad_filter *right;
     struct {
         unsigned length, channels;
         int16_t samples[2][32];

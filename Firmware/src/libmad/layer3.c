@@ -1321,19 +1321,8 @@ y_final:
 */
 static
 enum mad_error III_reorder(mad_fixed_t xr[576], struct channel const *channel,
-                           unsigned int const sfbwidth[39], mad_fixed_t tmp[576]) {
+                           unsigned int const sfbwidth[39], mad_fixed_t tmp[18][32]) {
     unsigned int sb, l, f, w, sbw[3], sw[3];
-    //  mad_fixed_t *tmp; // [32][3][6]
-    // See if we can allocate this buffer on the stack and save heap
-    //  char onstack = 0;
-    //  if (stackfree() > (int)(100 + sizeof(mad_fixed_t)*32*3*6)) {
-    //    onstack = 1;
-    //    tmp = alloca(sizeof(mad_fixed_t)*32*3*6);
-    //  } else {
-    //    tmp = (mad_fixed_t*)malloc(sizeof(mad_fixed_t)*32*3*6);
-    //    if (!tmp) return MAD_ERROR_NOMEM;
-    //  }
-
     stackenter(__FUNCTION__, __FILE__, __LINE__);
 
     /* this is probably wrong for 8000 Hz mixed blocks */
@@ -1362,7 +1351,8 @@ enum mad_error III_reorder(mad_fixed_t xr[576], struct channel const *channel,
             w = (w + 1) % 3;
         }
 
-        tmp[(sbw[w] * 3 * 6) + (w * 6) + (sw[w]++) ] = xr[l];
+        unsigned int index = sbw[w] * 18 + w * 6 + sw[w]++;
+        tmp[index / 32][index % 32] = xr[l];
 
         if (sw[w] == 6) {
             sw[w] = 0;
@@ -1370,10 +1360,10 @@ enum mad_error III_reorder(mad_fixed_t xr[576], struct channel const *channel,
         }
     }
 
-    memcpy(&xr[18 * sb], &tmp[sb * 3 * 6], (576 - 18 * sb) * sizeof(mad_fixed_t));
-
-    //  if (!onstack) free(tmp);
-    //  // If it's on the stack, it'll go away on the return
+    /* IRAM supports aligned 32-bit accesses only. */
+    for (l = 18 * sb; l < 576; ++l) {
+        xr[l] = tmp[l / 32][l % 32];
+    }
     return MAD_ERROR_NONE;
 }
 
@@ -2514,7 +2504,9 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
             mad_fixed_t output[36];
 
             if (channel->block_type == 2) {
-                error = III_reorder(xr[ch], channel, sfbwidth[ch], frame->tmp);
+                /* These 18 rows belong to this channel and granule only.
+                   Overlap-add writes all 576 words after reordering. */
+                error = III_reorder(xr[ch], channel, sfbwidth[ch], sample);
                 if (error) {
                     //          free(xr_raw);
                     return error;

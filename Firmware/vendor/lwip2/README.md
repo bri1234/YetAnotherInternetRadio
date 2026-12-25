@@ -19,3 +19,9 @@ package in `tools/sdk/lwip2/include/lwip-git-hash.h` as
 The [build script](../../lwip/build.py) compiles the Arduino port's source
 selection locally. Change the [radio settings](../../lwip/lwipopts.h) and
 [pool sizes](../../lwip/lwippools.h) outside this vendor tree.
+
+The radio modifies the SDK adapter in `glue-esp/lwip-esp.c` to use fixed
+RX descriptors and TX wrappers. The `radio_packet_alloc` and
+`radio_packet_free` bridge in `glue/glue.h` and `glue-lwip/lwip-git.c`
+routes other SDK packet storage through lwIP's fixed size classes.
+Preserve these changes when refreshing the vendor sources.

@@ -219,7 +219,7 @@ void i2s_rx_set_callback(void (*callback) (void)) {
 
 static i2s_state_t txState;
 alignas(4) static uint32_t txSamples[SLC_BUF_CNT][RadioDmaMaxWords];
-static_assert(sizeof(txSamples) == 8192, "Unexpected radio DMA storage size");
+static_assert(sizeof(txSamples) == 6144, "Unexpected radio DMA storage size");
 
 static void i2s_slc_begin() {
   i2s_state_t *ch = tx;

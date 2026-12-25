@@ -23,6 +23,14 @@
 
 // The ESP8266 adapter receives into PBUF_RAM, not PBUF_POOL.
 #define PBUF_POOL_SIZE 0
+// The FIFO absorbs three segments. While the sender waits for a one-MSS
+// window update it can still have two segments in flight.
+#define TCP_WND (3 * TCP_MSS)
+#define TCP_OOSEQ_MAX_PBUFS 1
+#define TCP_OOSEQ_MAX_BYTES TCP_MSS
+#define IP_REASS_MAX_PBUFS 2
+#define MEMP_NUM_ARP_QUEUE 4
+#define ARP_TABLE_SIZE 6
 // This station does not route packets. The ESP8266 port also ties PPP to NAPT.
 #define IP_NAPT 0
 #define IP_FORWARD 0

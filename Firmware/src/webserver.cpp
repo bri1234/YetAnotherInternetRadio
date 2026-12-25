@@ -11,6 +11,8 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
+#include "playback_mode.h"
+#if !RADIO_AUDIO_ONLY
 #include <ESP8266WiFi.h>
 #include "audio.h"
 #include "stations.h"
@@ -49,31 +51,22 @@ enum class Route {
 Route route;
 StreamTest requestedTest;
 Stage stage;
-File file;
 uint32_t activity, started;
-size_t headerBytes, uploadSize;
-uint32_t expectedHash, actualHash;
-
-void hashBytes(uint32_t &hash, const uint8_t *bytes, size_t count) {
-    while (count--) {
-        hash = (hash ^ *bytes++) * 16777619U;
-    }
-}
+size_t headerBytes;
 char line[1408]; // Also holds a diagnostic snapshot between partial writes.
 size_t used, remaining = SIZE_MAX, offset;
-ListIndex incoming;
+StationUpload incoming;
 int response;
 bool authorized, active;
 
-/// Close the client and any open file and reset the request parser.
+/// Close the client and reset the request parser.
 void reset() {
-    file.close();
     client.stop(1);
     client = WiFiClient();
     stage = Stage::Request;
     route = Route::None;
     authorized = false;
-    used = offset = incoming.count = 0;
+    used = offset = 0;
     remaining = SIZE_MAX;
 }
 
@@ -176,21 +169,13 @@ void parseLine() {
         if (listState == ListState::Damaged) {
             return reply(204);
         }
-        file = LittleFS.open(activeListPath(), "r");
-        if (!file && (stationCount || LittleFS.exists(activeListPath()))) {
-            return reply(500);
-        }
         reply(200);
     } else if (route == Route::Save) {
         if (remaining == SIZE_MAX) {
             return reply(400);
         }
-        file = LittleFS.open(UploadPath, "w");
-        if (!file) {
-            return reply(500);
-        }
-        uploadSize = remaining;
-        expectedHash = actualHash = 2166136261U;
+        if (!incoming.begin(remaining)) return reply(500);
+        if (!remaining) return reply(incoming.commit() ? 204 : 500);
         stage = Stage::Body;
     } else {
         reply(setLanguage(route == Route::English) ? 204 : 500);
@@ -226,14 +211,11 @@ void receive() {
             }
             if (c == '\n') {
                 line[used] = 0;
-                if (!incoming.add(file.position(), line)) {
+                if (!incoming.index.add(incoming.written, line)) {
                     return reply(400);
                 }
                 line[used++] = '\n';
-                hashBytes(expectedHash, reinterpret_cast<uint8_t *>(line), used);
-                if (file.write(reinterpret_cast<uint8_t *>(line), used) != used) {
-                    return reply(500);
-                }
+                if (!incoming.append(line, used)) return reply(500);
                 used = 0;
             } else {
                 line[used++] = c;
@@ -252,31 +234,14 @@ void receive() {
         }
     }
     if (stage == Stage::Body && !remaining) {
-        file.close();
-        if (used) {
-            return reply(400);
-        }
-        file = LittleFS.open(UploadPath, "r");
-        if (!file || file.size() != uploadSize) {
-            return reply(500);
-        }
+        if (used) return reply(400);
         stage = Stage::Verify;
     }
 }
 
-/// Read back one block per scheduler pass before replacing the current list.
 void verifyUpload() {
-    auto *bytes = reinterpret_cast<uint8_t *>(line);
-    size_t n = std::min(uploadSize, MaxLine + 1);
-    if (n && file.read(bytes, n) != int(n)) {
-        return reply(500);
-    }
-    hashBytes(actualHash, bytes, n);
-    uploadSize -= n;
-    if (!uploadSize) {
-        file.close();
-        reply(actualHash == expectedHash && installStations(incoming) ? 204 : 500);
-    }
+    if (!incoming.verifyStep(line, 384)) return reply(500);
+    if (incoming.checked == incoming.size) reply(incoming.commit() ? 204 : 500);
 }
 
 /// Send the response headers or one body segment when the socket has room.
@@ -288,8 +253,8 @@ void sendStep() {
             size = remaining;
         } else if (html) {
             size = sizeof(page);
-        } else if (file) {
-            size = file.size();
+        } else if (route == Route::Stations) {
+            size = stationListSize();
         }
     }
     int space = client.availableForWrite();
@@ -330,7 +295,7 @@ void sendStep() {
             data = line + offset;
         } else if (html) {
             memcpy_P(line, page + offset, n);
-        } else if (file.read(reinterpret_cast<uint8_t *>(line), n) != int(n)) {
+        } else if (!readStations(offset, line, n)) {
             return reset();
         }
         if (client.write(data, n) != n) {
@@ -389,3 +354,5 @@ void webserverLoop() {
         receive();
     }
 }
+
+#endif

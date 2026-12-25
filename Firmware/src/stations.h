@@ -14,15 +14,11 @@
 #pragma once
 
 #include <Arduino.h>
-#include <LittleFS.h>
 
 constexpr size_t MaxStations = 50;
 constexpr size_t MaxName = 64;
 constexpr size_t MaxUrl = 384;
 constexpr size_t MaxLine = MaxName + MaxUrl + 2;
-constexpr const char *ListPath = "/stations.tsv";
-constexpr const char *UploadPath = "/incoming.tmp";
-
 /// Display name and MP3 stream URL of the selected station.
 struct Station {
     char name[MaxName + 1];
@@ -35,10 +31,9 @@ extern bool english;
 extern bool storageOK;
 enum class ListState { Normal, Backup, Damaged };
 extern ListState listState;
-const char *activeListPath();
-
-/// Mount LittleFS and restore the language, station list and last selection.
-void stationsBegin(void (*onFormat)() = nullptr);
+size_t stationListSize();
+bool readStations(size_t offset, char *out, size_t count);
+void stationsBegin();
 
 /// Save a pending station selection after three seconds without a change.
 void stationsLoop();
@@ -59,5 +54,13 @@ struct ListIndex {
     bool add(size_t position, const char *line);
 };
 
-/// Install the validated upload and preserve the selected URL when possible.
-bool installStations(const ListIndex &index);
+/// Stream TSV into the inactive slot. Publish only after a complete readback.
+struct StationUpload {
+    ListIndex index;
+    uint32_t base, generation, size, written, checked, crc, readback;
+    uint32_t partial;
+    bool begin(size_t length);
+    bool append(const char *data, size_t length);
+    bool verifyStep(char *scratch, size_t room);
+    bool commit();
+};

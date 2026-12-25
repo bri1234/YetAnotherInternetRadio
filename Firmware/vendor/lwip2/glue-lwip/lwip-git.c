@@ -37,6 +37,7 @@ author: d. gauchard
 #include "lwipopts.h"
 #include "lwip/err.h"
 #include "lwip/init.h"
+#include "lwip/mem.h"
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
 #include "lwip/etharp.h"
@@ -471,6 +472,20 @@ void esp2glue_lwip_init (void)
 void esp2glue_espconn_init(void)
 {
 	espconn_init();
+}
+
+// SDK RAW/RAM packets share the preallocated lwIP size classes.
+#if !MEM_USE_POOLS || MEM_LIBC_MALLOC || MEMP_MEM_MALLOC
+#error Radio requires fixed lwIP pools
+#endif
+void* radio_packet_alloc(size_t len)
+{
+	return len <= 1568 ? mem_malloc(len) : NULL;
+}
+
+void radio_packet_free(void* packet)
+{
+	mem_free(packet);
 }
 
 void esp2glue_alloc_for_recv (size_t len, void** pbuf, void** data)

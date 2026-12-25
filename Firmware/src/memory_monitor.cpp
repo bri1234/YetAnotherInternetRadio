@@ -2,9 +2,12 @@
 #include <Arduino.h>
 #include <lwip/stats.h>
 #include "memory_monitor.h"
+#include "audio.h"
+#include <stdarg.h>
 
 extern "C" size_t umm_get_oom_count(void);
 extern "C" size_t umm_free_heap_size_min(void);
+extern "C" void radio_pool_stats(unsigned *peaks, unsigned *misses);
 extern volatile uint8_t radioDmaMin, radioDmaMax;
 
 namespace {
@@ -22,6 +25,17 @@ const char *poolLabel(unsigned index) {
     default: return PSTR("unknown");
     }
 }
+}
+
+// Print::printf_P allocates on the heap for lines over 63 bytes. All
+// diagnostics run cooperatively, so one fixed line buffer is sufficient.
+void radioReport(const char *format, ...) {
+    static char line[192];
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf_P(line, sizeof(line), format, args);
+    va_end(args);
+    if (n > 0 && size_t(n) < sizeof(line)) Serial.write(line, n);
 }
 
 void recordRing(size_t bytes, size_t capacity) {
@@ -45,21 +59,26 @@ void monitorMemory() {
         ESP.getHeapStats(&heap, &block, &frag);
         minBlock = std::min(minBlock, block);
         minStack = std::min(minStack, ESP.getFreeContStack());
-        Serial.printf_P(PSTR("mem heap=%u min=%u block=%u blockMin=%u stackMin=%u oom=%u lwFail=%u\n"),
+        radioReport(PSTR("mem heap=%u min=%u block=%u blockMin=%u stackMin=%u oom=%u lwFail=%u\n"),
                         heap, unsigned(umm_free_heap_size_min()), block, minBlock, minStack,
                         unsigned(umm_get_oom_count()), unsigned(lwip_stats.mem.err));
     } else {
         const unsigned slot = page / 2;
-        if (slot < 2) {
+        if (slot == 1 && rings[1].low == UINT32_MAX) {
+            unsigned peaks[2], misses[2];
+            radio_pool_stats(peaks, misses);
+            radioReport(PSTR("mem wifiRX=%u/16 wifiTX=%u/8 rxMiss=%u txMiss=%u\n"),
+                        peaks[0], peaks[1], misses[0], misses[1]);
+        } else if (slot < 2) {
             const Range &r = rings[slot];
             if (r.low != UINT32_MAX) {
-                Serial.printf_P(PSTR("mem ring=%u min=%u max=%u\n"),
-                                slot ? 3072U : 8192U, r.low, r.high);
+                radioReport(PSTR("mem ring=%u min=%u max=%u\n"),
+                                slot ? 3072U : unsigned(StreamBufferBytes), r.low, r.high);
             }
         } else if (slot == 2) {
             const unsigned low = radioDmaMin;
             if (low != 255) {
-                Serial.printf_P(PSTR("mem dmaSlots=15 min=%u max=%u\n"), low, unsigned(radioDmaMax));
+                radioReport(PSTR("mem dmaSlots=15 min=%u max=%u\n"), low, unsigned(radioDmaMax));
             }
         } else {
             const unsigned index = slot - 3;
@@ -67,7 +86,7 @@ void monitorMemory() {
             if (pool) {
                 char label[24] = {};
                 strncpy_P(label, poolLabel(index), sizeof(label) - 1);
-                Serial.printf_P(PSTR("mem pool=%s used=%u max=%u capacity=%u misses=%u\n"),
+                radioReport(PSTR("mem pool=%s used=%u max=%u capacity=%u misses=%u\n"),
                                 label, unsigned(pool->used), unsigned(pool->max),
                                 unsigned(pool->avail), unsigned(pool->err));
             }

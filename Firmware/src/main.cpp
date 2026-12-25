@@ -23,11 +23,24 @@
 #include "playback_mode.h"
 
 #if RADIO_AUDIO_ONLY
+#ifdef RADIO_FLASH_TEST
+#include "../test/flash_check.h"
+#endif
 
 void setup() {
     Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
-    stationsBegin(nullptr);
-    Serial.printf("audio only storage=%u station=%u\n", storageOK, stationNumber);
+#ifdef RADIO_FLASH_TEST
+    flashTestBegin();
+#endif
+    stationsBegin();
+#ifdef RADIO_TEST_URL
+    // Volatile test source. Never save the address or change the station list.
+    static_assert(sizeof(RADIO_TEST_URL) <= sizeof(station.url), "Test URL too long");
+    strcpy(station.url, RADIO_TEST_URL);
+    stationNumber = 1;
+    muted = true;
+#endif
+    radioReport(PSTR("audio only storage=%u station=%u\n"), storageOK, stationNumber);
     networkBegin(StartMode::Normal);
 }
 
@@ -36,6 +49,9 @@ void loop() {
     audioLoop();
     reportPlayback();
     monitorMemory();
+#ifdef RADIO_FLASH_TEST
+    flashTestStep();
+#endif
 }
 #else
 namespace {
@@ -98,15 +114,15 @@ void report() {
     remainder %= 1000;
     last = now;
     if (index == 6) {
-        Serial.printf_P(PSTR("block=%u frag=%u minHeap=%u minBlock=%u minStack=%u\n"), block,
+        radioReport(PSTR("block=%u frag=%u minHeap=%u minBlock=%u minStack=%u\n"), block,
                         fragmentation, minHeap, minBlock, minStack);
     } else if (index == 7) {
-        Serial.printf_P(PSTR("up=%u wifiDrops=%u retries=%u errors=%u dns=%u connect=%u last="),
+        radioReport(PSTR("up=%u wifiDrops=%u retries=%u errors=%u dns=%u connect=%u last="),
                         uptime, wifiDrops, audioStats.retries, audioStats.decodeErrors,
                         audioStats.dnsMs, audioStats.connectMs);
         Serial.println(audioStats.lastError ? audioStats.lastError : F("none"));
     } else {
-        Serial.printf_P(PSTR("heap=%u gap=%u ring=%u empty=%u task%u=%u/%u\n"), heap, gap, lowWater,
+        radioReport(PSTR("heap=%u gap=%u ring=%u empty=%u task%u=%u/%u\n"), heap, gap, lowWater,
                         underruns, index, timing[index].maximum, timing[index].exceeded);
     }
     index = (index + 1) % 8;
@@ -129,12 +145,9 @@ void setup() {
         }
         return;
     }
-    stationsBegin([] {
-        Serial.println(F("LittleFS mount failed 3 times. Formatting."));
-        displayMessage(F("LittleFS"), F("Initialisierung..."), F("Bitte warten"));
-    });
+    stationsBegin();
     if (!storageOK) {
-        displayMessage(F("LittleFS error"), F("Flash-Fehler"));
+        displayMessage(F("Storage error"), F("Flash-Fehler"));
         delay(4000);
     }
     networkBegin(mode);

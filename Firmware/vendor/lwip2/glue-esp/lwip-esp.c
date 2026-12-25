@@ -201,57 +201,71 @@ void pbuf_info (const char* what, pbuf_layer layer, u16_t length, pbuf_type type
 // quick pool to store references to data sent
 
 #define PBUF_CUSTOM_TYPE_POOLED 0x42 // must not conflict with PBUF_* (pbuf types)
-#define PBUF_WRAPPER_BLOCK 8
+#define RADIO_RX_COUNT 16
+#define RADIO_TX_COUNT 8
 
 struct pbuf_wrapper
 {
-	struct pbuf pbuf;		// must be first in pbuf_wrapper
-	void* ref2save;			// pointer to keep aside this pbuf
-	struct pbuf_wrapper* next;	// chain of unused
+	struct pbuf pbuf;  // SDK requires this at offset zero
+	void* ref2save;
 };
 
-static struct pbuf_wrapper* pbuf_wrapper_head = NULL;	// first free
+static struct pbuf rx[RADIO_RX_COUNT];
+static struct pbuf_wrapper tx[RADIO_TX_COUNT];
 
-static struct pbuf_wrapper* pbuf_wrapper_get (void)
+struct radio_pool {
+	uint16_t busy;
+	uint8_t used, peak;
+	uint32_t misses;
+};
+static struct radio_pool rx_pool, tx_pool;
+
+// Calls from the SDK and its completion callbacks can interleave.
+static unsigned claim_slot(struct radio_pool* pool, unsigned capacity)
 {
-	uint32_t saved_ps = lwip_xt_rsil(15);
-
-	if (!pbuf_wrapper_head)
+	uint32_t ps = lwip_xt_rsil(15);
+	unsigned i = 0;
+	while (i < capacity && (pool->busy & (1U << i))) ++i;
+	if (i == capacity)
+		++pool->misses;
+	else
 	{
-		struct pbuf_wrapper* p = (struct pbuf_wrapper*)pvPortMalloc(sizeof(struct pbuf_wrapper) * PBUF_WRAPPER_BLOCK, NULL, -1);
-		if (!p)
-		{
-			lwip_xt_wsr_ps(saved_ps);
-			return NULL;
-		}
-		for (int i = 0; i < PBUF_WRAPPER_BLOCK; i++)
-		{
-			p->pbuf.type = PBUF_CUSTOM_TYPE_POOLED;	// constant
-			p->pbuf.flags = 0;			// constant
-			p->pbuf.next = NULL;			// constant
-			p->pbuf.eb = NULL;			// constant
-			p->next = i? p - 1: NULL;
-			p++;
-		}
-		pbuf_wrapper_head = p - 1;
+		pool->busy |= 1U << i;
+		if (++pool->used > pool->peak) pool->peak = pool->used;
 	}
-	struct pbuf_wrapper* ret = pbuf_wrapper_head;
-	pbuf_wrapper_head = pbuf_wrapper_head->next;
-
-	lwip_xt_wsr_ps(saved_ps);
-
-	return ret;
+	lwip_xt_wsr_ps(ps);
+	return i;
 }
 
-static void pbuf_wrapper_release (struct pbuf_wrapper* p)
+static void release_slot(struct radio_pool* pool, unsigned i)
 {
-	// make it the new head in the chain of unused
-	uint32_t saved_ps = lwip_xt_rsil(15);
+	uint32_t ps = lwip_xt_rsil(15);
+	pool->busy &= ~(1U << i);
+	--pool->used;
+	lwip_xt_wsr_ps(ps);
+}
 
-	p->next = pbuf_wrapper_head;
-	pbuf_wrapper_head = p;
+void radio_pool_stats(unsigned *peaks, unsigned *misses)
+{
+	uint32_t ps = lwip_xt_rsil(15);
+	peaks[0] = rx_pool.peak;
+	peaks[1] = tx_pool.peak;
+	misses[0] = rx_pool.misses;
+	misses[1] = tx_pool.misses;
+	lwip_xt_wsr_ps(ps);
+}
 
-	lwip_xt_wsr_ps(saved_ps);
+static struct pbuf_wrapper* pbuf_wrapper_get(void)
+{
+	unsigned i = claim_slot(&tx_pool, RADIO_TX_COUNT);
+	if (i == RADIO_TX_COUNT) return NULL;
+	tx[i].pbuf = (struct pbuf){ .type = PBUF_CUSTOM_TYPE_POOLED };
+	return &tx[i];
+}
+
+static void pbuf_wrapper_release(struct pbuf_wrapper* p)
+{
+	release_slot(&tx_pool, p - tx);
 }
 
 err_glue_t glue2esp_linkoutput (int netif_idx, void* ref2save, void* data, size_t size)
@@ -646,7 +660,7 @@ struct pbuf* pbuf_alloc (pbuf_layer layer, u16_t length, pbuf_type type)
 		
 		/* If pbuf is to be allocated in RAM, allocate memory for it. */
 		size_t alloclen = LWIP_MEM_ALIGN_SIZE(SIZEOF_STRUCT_PBUF + offset) + LWIP_MEM_ALIGN_SIZE(length);
-		struct pbuf* p = (struct pbuf*)pvPortMalloc(alloclen, NULL, -1);
+		struct pbuf* p = radio_packet_alloc(alloclen);
 		if (p == NULL)
 			return NULL;
 		/* Set up internal structure of the pbuf. */
@@ -664,8 +678,10 @@ struct pbuf* pbuf_alloc (pbuf_layer layer, u16_t length, pbuf_type type)
 	if (layer == PBUF_RAW && type == PBUF_REF)
 	{
 		//unused: offset += EP_OFFSET;
-		size_t alloclen = LWIP_MEM_ALIGN_SIZE(SIZEOF_STRUCT_PBUF);
-		struct pbuf* p = (struct pbuf*)pvPortMalloc(alloclen, NULL, -1);
+		// The SDK assumes success in ieee80211_deliver_data. Keep the
+		// independent fixed lwIP pools as a reserve for exceptional bursts.
+		unsigned i = claim_slot(&rx_pool, RADIO_RX_COUNT);
+		struct pbuf* p = i < RADIO_RX_COUNT ? &rx[i] : radio_packet_alloc(sizeof(*p));
 		if (p == NULL)
 			return NULL;
 		p->payload = NULL;
@@ -675,7 +691,7 @@ struct pbuf* pbuf_alloc (pbuf_layer layer, u16_t length, pbuf_type type)
 		p->eb = NULL;
 		p->ref = 1;
 		p->flags = 0;
-		uprint(DBG "pbuf_alloc(RAW/REF)-> %p %dB type=%d\n", p, alloclen, type);
+		uprint(DBG "pbuf_alloc(RAW/REF)-> %p %dB type=%d\n", p, (int)sizeof(*p), type);
 		return p;
 	}
 
@@ -720,7 +736,10 @@ u8_t pbuf_free (struct pbuf *p)
 		if (p->eb)
 			system_pp_recycle_rx_pkt(p->eb);
 		// allocated by blobs for received packets
-		vPortFree(p, NULL, -1);
+		if ((uintptr_t)p >= (uintptr_t)rx && (uintptr_t)p < (uintptr_t)(rx + RADIO_RX_COUNT))
+			release_slot(&rx_pool, p - rx);
+		else
+			radio_packet_free(p);
 		return 1;
 	}
 

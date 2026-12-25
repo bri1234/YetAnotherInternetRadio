@@ -5,6 +5,8 @@ using ip_addr_t = MockAddress;
 using err_t = int;
 constexpr err_t ERR_OK = 0, ERR_MEM = -1;
 constexpr int TCP_WRITE_FLAG_COPY = 1;
+constexpr size_t TCP_MSS = 1460;
+constexpr size_t TCP_WND = 3 * TCP_MSS;
 struct pbuf {
     std::string bytes;
     size_t tot_len;
@@ -31,7 +33,10 @@ struct tcp_pcb {
     void (*error)(void *, err_t);
     err_t (*recv)(void *, tcp_pcb *, pbuf *, err_t);
     size_t outstanding;
+    int flags;
 };
+constexpr int TF_ACK_NOW = 2;
+inline void tcp_set_flags(tcp_pcb *p, int flags) { p->flags |= flags; }
 inline tcp_pcb mockPcb{};
 inline bool deferHandshake;
 inline tcp_pcb *tcp_new() {
@@ -60,7 +65,7 @@ inline void tcp_abort(tcp_pcb *p) { *p = {}; }
 inline void deliverStream() {
     auto &p = mockPcb;
     if (!p.recv || streamSocket.input.empty()) return;
-    size_t n = std::min(streamSocket.input.size(), 5840 - p.outstanding);
+    size_t n = std::min(streamSocket.input.size(), TCP_WND - p.outstanding);
     if (!n) return;
     auto *packet = new pbuf{streamSocket.input.substr(0, n), n};
     streamSocket.input.erase(0, n);

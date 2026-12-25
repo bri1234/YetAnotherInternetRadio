@@ -2,6 +2,6 @@
 #pragma once
 #include <stdint.h>
 
-constexpr uint32_t RadioDmaMaxWords = 128;
+constexpr uint32_t RadioDmaMaxWords = 96;
 extern uint32_t radioDmaWords;
 extern volatile uint32_t radioDmaEmpty;

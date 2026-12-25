@@ -162,7 +162,9 @@ void wifiLoop() {
             webBegin();
             displayAddress();
 #endif
+#if !RADIO_AUDIO_ONLY
             configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+#endif
         }
     }
     if (!current.isSet()) {

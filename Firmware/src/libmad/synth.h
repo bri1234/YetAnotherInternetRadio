@@ -33,9 +33,12 @@ struct mad_pcm {
     int16_t samples[2][32]; //1152];		/* PCM output samples [ch][sample] */
 };
 
+typedef mad_fixed_t mad_filter[2][2][16][8];
+
 struct mad_synth {
-    mad_fixed_t filter[2][2][2][16][8];	/* polyphase filterbank outputs */
-    /* [ch][eo][peo][s][v] */
+    /* Bind the right channel before initialization. All accesses are words. */
+    mad_filter left;
+    mad_filter *right;
 
     unsigned int phase;			/* current processing phase */
 

@@ -11,7 +11,7 @@
 # WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 # or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
-"""Store the web page in program flash so USB uploads preserve LittleFS."""
+"""Store the web page in program flash so USB uploads preserve station data."""
 
 import gzip
 import subprocess
@@ -43,12 +43,20 @@ def check_iram(source, target, env):
     addresses = {
         line.split()[-1]: int(line.split()[0], 16)
         for line in symbols.splitlines()
-        if line.endswith((" _text_end", " _lit4_end"))
+        if line.endswith((" _text_end", " _lit4_end", " radio_iram_bytes", " _irom0_text_start", " dct32", " D", " synth_full"))
     }
+    # elf2bin places mapped flash at file offset 0x1010. Raising the
+    # alignment of a single table can silently shift the whole section.
+    if addresses["_irom0_text_start"] != 0x40201010:
+        raise RuntimeError("Unexpected mapped flash offset")
+    if not (0x40201010 <= addresses["dct32"] < addresses["synth_full"] < addresses["D"]
+            and addresses["D"] + 2176 - addresses["dct32"] <= 16384):
+        raise RuntimeError("Keep the MP3 synthesis window next to its code in flash")
     start = (addresses["_text_end"] + 32) & ~7
     free = 0x4010C000 - start
-    print("Audio workspace: 18432 of %d spare IRAM bytes" % free)
-    if start < addresses["_lit4_end"] or free < 18432:
+    required = addresses["radio_iram_bytes"]
+    print("Audio workspace: %d of %d spare IRAM bytes" % (required, free))
+    if start < addresses["_lit4_end"] or free < required:
         raise RuntimeError("Insufficient IRAM for decoder workspace")
 
 

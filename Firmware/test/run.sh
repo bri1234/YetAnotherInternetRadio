@@ -4,10 +4,10 @@ set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for name in Arduino LittleFS ESP8266WiFi AudioOutputI2S core_esp8266_i2s mmu_iram page; do
+for name in Arduino ESP8266WiFi AudioOutputI2S core_esp8266_i2s mmu_iram page; do
     touch "$tmp/$name.h"
 done
 "${CXX:-g++}" -std=c++17 -Wall -Wextra -g -O1 -no-pie -fsanitize=address,undefined \
     -fno-sanitize-recover=all -I"$tmp" -I. -I../src -include mocks.h \
     ../src/audio.cpp ../src/buttons.cpp ../src/stations.cpp ../src/webserver.cpp regression.cpp -o "$tmp/check"
-"$tmp/check"
+"$tmp/check" "$@"

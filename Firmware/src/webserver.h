@@ -16,7 +16,7 @@
 /// Start the station editor's HTTP listener on port 80.
 void webBegin();
 
-/// Close the listener and release the current client and file.
+/// Close the listener and release the current client.
 void webEnd();
 
 /// Accept a client or advance its request or response by one pass.
