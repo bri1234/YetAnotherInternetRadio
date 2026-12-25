@@ -16,11 +16,13 @@
 #include <AudioOutputI2S.h>
 #include <core_esp8266_i2s.h>
 #include <mmu_iram.h>
+#ifdef ARDUINO
+#include "libmad/config.h"
 extern "C" {
-#include "radio_frame.h"
+#include "libmad/frame.h"
 }
-#include <libmad/config.h>
-#include <libmad/mad.h>
+#include "libmad/mad.h"
+#endif
 #include "audio.h"
 #include "memory_monitor.h"
 #include "stations.h"
@@ -40,6 +42,7 @@ AudioMeasurements measurements{};
 size_t lowWater = 8192;
 
 namespace {
+uint8_t ringStorage[8192];
 Mp3Ring ring;
 StreamBody body;
 AudioOutputI2S output;
@@ -352,7 +355,6 @@ struct Decoder {
     }
 };
 Decoder decoder;
-uint8_t *buffer;
 
 void releaseSocket() {
     transport.stop();
@@ -378,41 +380,23 @@ void stopAudio() {
     redirects = 0;
 }
 
-void releaseRing() {
-    free(buffer);
-    buffer = nullptr;
-    ring.begin(nullptr, 0);
-}
-
-/// Release scarce memory after allocation failure and back off until playback succeeds.
+/// Stop playback and back off before reconnecting.
 void retry(Playback reason = Playback::Retry, const __FlashStringHelper *error = nullptr) {
     finishTrial(Outcome::Failed);
     ++audioStats.retries;
     audioStats.lastError = error ? error : reason == Playback::Memory ? F("memory") : F("stream");
     stopAudio();
     playback = reason;
-    if (reason == Playback::Memory) {
-        releaseRing();
-    }
     retryAt = millis() + backoff.next();
 }
 
-/// Prepare the decoder and reuse or resize the ring buffer for HTTP or the local MP3 test.
+/// Prepare the decoder and reset the ring over its static storage.
 bool prepareDecoder(bool smallRing) {
     if (MMU_SEC_HEAP_SIZE < sizeof(Workspace)) {
         return false;
     }
-    const size_t capacity = smallRing ? 3072 : 8192;
-    if (buffer && ring.capacity() != capacity) {
-        releaseRing();
-    }
-    if (!buffer) {
-        buffer = static_cast<uint8_t *>(malloc(capacity));
-    }
-    if (!buffer) {
-        return false;
-    }
-    ring.begin(buffer, capacity);
+    // Keep the 3 KiB limit of the local test in the same 8 KiB allocation.
+    ring.begin(ringStorage, smallRing ? 3072 : sizeof(ringStorage));
     if (trial.mode != StreamTest::Network) decoder.reset();
     return true;
 }
@@ -795,7 +779,6 @@ bool startChannelTest(Playback channel) {
         audioSelect();
         // Eight independent frames fit in the smaller compressed buffer.
         if (!prepareDecoder(true) || !testToneBegin()) {
-            releaseRing();
             return false;
         }
         counters = {};
@@ -812,7 +795,6 @@ bool startChannelTest(Playback channel) {
         return false;
     }
     audioSelect();
-    releaseRing();
     if (!testToneBegin()) {
         return false;
     }
@@ -898,9 +880,6 @@ void audioLoop() {
     if (!stationNumber || !networkReady()) {
         if (playback != Playback::Idle) {
             audioSelect();
-        }
-        if (buffer) {
-            releaseRing();
         }
         return;
     }

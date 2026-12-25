@@ -28,33 +28,9 @@ if not header.exists() or header.read_text() != data:
 env.Append(CPPPATH=[str(out)])
 
 
-def split_frame(build, node):
-    """Build a libmad unit with a frame layout that allows its large arrays in IRAM."""
-    source = Path(node.srcnode().get_abspath())
-    # Generate a private header for the pinned decoder, leaving the package intact.
-    frame = (source.parent / "frame.h").read_text()
-    for old, new in [
-        ("sbsample[2][36][32]", "(*sbsample)[36][32]"),
-        ("overlap[2][32][18]", "(*overlap)[32][18]"),
-        ("xr_raw[576 * 2]", "*xr_raw"),
-    ]:
-        if frame.count(old) != 1:
-            raise RuntimeError("Unexpected libmad layout. Check ESP8266Audio version.")
-        frame = frame.replace(old, new)
-    frame = '#include "config.h"\n' + frame
-    frame = frame.replace('include "', 'include "libmad/')
-    dest = out / "radio_frame.h"
-    if not dest.exists() or dest.read_text() != frame:
-        dest.write_text(frame)
-    # Force the same struct layout in every C translation unit.
-    return build.Object(
-        node,
-        CCFLAGS=build["CCFLAGS"] + ["-include", str(dest)],
-        CPPPATH=build["CPPPATH"] + [str(source.parent.parent)],
-    )
-
-
-env.AddBuildMiddleware(split_frame, "*/ESP8266Audio/src/libmad/*.c")
+# PlatformIO compiles src/libmad directly. Exclude the second copy shipped
+# with the I2S output library, which has a different mad_frame layout.
+env.AddBuildMiddleware(lambda build, node: None, "*/ESP8266Audio/src/libmad/*.c")
 
 
 def check_iram(source, target, env):

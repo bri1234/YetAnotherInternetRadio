@@ -199,7 +199,7 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 21 characters each |
 | [stations.cpp](src/stations.cpp) | Station list, current selection and language in LittleFS |
 | [webserver.cpp](src/webserver.cpp), [index.html](web/index.html) | HTTP requests and browser interface |
-| [embed.py](embed.py) | Compress the web interface, split decoder data between DRAM and IRAM, and check available IRAM |
+| [embed.py](embed.py) | Compress the web interface, exclude the duplicate decoder and check available IRAM |
 
 ## Cooperative scheduler
 
@@ -270,14 +270,17 @@ When the CPU is busy elsewhere, only the decoded PCM can sustain playback.
 
 Three arrays of 32-bit values used by libmad occupy spare
 [IRAM](https://arduino-esp8266.readthedocs.io/en/latest/mmu.html).
-During the build, `embed.py` generates a private version of `frame.h` and
-leaves the installed package unchanged. After linking, the build checks
+PlatformIO compiles the [local libmad sources](src/libmad) from ESP8266Audio
+2.4.3. The public header uses [frame.h](src/libmad/frame.h) for the same
+pointer layout as the C decoder. The radio attaches all three arrays before
+initialization. `embed.py` skips the dependency's duplicate libmad C files
+and checks after linking
 that at least 18,432 bytes of IRAM remain available for the decoder.
 
-The MP3 decoder and the HTTP transport state are static. The MP3 ring
-is allocated on demand and reused for streams of the same size.
-PlatformIO's static RAM figure includes DMA storage and excludes the ring
-and internal allocations by the network and portal libraries. The firmware sends a diagnostic
+The MP3 decoder, HTTP transport state and 8 KiB MP3 ring storage are static.
+The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
+PlatformIO's static RAM figure includes the ring and DMA storage.
+The network and portal libraries also allocate RAM at runtime. The firmware sends a diagnostic
 line over TX every five seconds.
 
 | Field | Meaning |

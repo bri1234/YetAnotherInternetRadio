@@ -65,8 +65,8 @@ void monitorMemory() {
             const unsigned index = slot - 3;
             const auto *pool = lwip_stats.memp[index];
             if (pool) {
-                char label[24];
-                strlcpy_P(label, poolLabel(index), sizeof(label));
+                char label[24] = {};
+                strncpy_P(label, poolLabel(index), sizeof(label) - 1);
                 Serial.printf_P(PSTR("mem pool=%s used=%u max=%u capacity=%u misses=%u\n"),
                                 label, unsigned(pool->used), unsigned(pool->max),
                                 unsigned(pool->avail), unsigned(pool->err));

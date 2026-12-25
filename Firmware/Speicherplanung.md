@@ -18,11 +18,11 @@ Offen bleiben ein Hardwaretest mit WLAN, DHCP, Senderwechsel und Wiederverbindun
 
 ## Reihenfolge der Überarbeitung
 
-1. Speicherüberwachung einbauen. Im Quellcode umgesetzt, Build und Messungen stehen aus.
-2. lwIP2-Pools anhand eines Langzeittests dimensionieren.
-3. MP3-Ringpuffer statisch anlegen.
-4. I²S-Treiber auf statische Speicherverwaltung umstellen. Im Quellcode umgesetzt, Build und Messungen stehen aus.
-5. WiFiClient beim HTTP-Streaming durch die TCP Raw API ersetzen. Im Quellcode umgesetzt, Build und Messungen stehen aus.
+1. Speicherüberwachung einbauen. Im Hardwarevorlauf geprüft.
+2. lwIP2-Pools anhand eines Langzeittests dimensionieren. Baseline gemessen. Der Vergleich mit einer geänderten Poolgröße steht aus.
+3. MP3-Ringpuffer statisch anlegen. 8 KiB sind dauerhaft im DRAM reserviert. Der lokale MP3-Test nutzt davon 3 KiB.
+4. I²S-Treiber auf statische Speicherverwaltung umstellen. Im Hardwarevorlauf geprüft.
+5. WiFiClient beim HTTP-Streaming durch die TCP Raw API ersetzen. Im Hardwarevorlauf geprüft.
 6. Display, Webserver, Dateisystem und HTTPS für den Betrieb ohne dynamische Speicheranforderungen überarbeiten.
 
 ## Speicherdiagnose über USB
@@ -37,6 +37,32 @@ Beide Firmwarevarianten geben bei 115200 Baud Zeilen mit dem Präfix `mem` aus. 
 - `dmaSlots` beschreibt die Belegung der TX-Warteschlange ab dem ersten Schreibzugriff. Von 16 DMA-Blöcken sind 15 in der Warteschlange nutzbar. Ein teilweise beschriebener Block belegt bereits einen Platz. Der Wert beschreibt keine exakte Anzahl noch abspielbarer Samples. Der bestehende Unterlaufzähler bleibt separat erhalten.
 
 Die Messung verwendet die Statistikfunktionen von lwIP und UMM und benötigt selbst Speicher. Die zuvor ermittelte RAM-Belegung gilt für den Stand vor der Instrumentierung.
+
+## Vorlauf für die Pool-Dimensionierung
+
+95 Sekunden USB-Protokoll auf dem ESP8266 mit der Audio-Minimalfirmware. Eine separate Testkopie leitete die gespeicherte Senderauswahl im RAM auf einen lokalen HTTP-Testserver um. Dieser lieferte den synthetischen Testton als MP3 mit 128 kbit/s. Die Poolkonfiguration blieb unverändert.
+
+| Blockgröße | Spitzenbelegung | Fehlversuche im Pool |
+|---|---:|---:|
+| 160 Byte | 6 von 6 | 3 |
+| 512 Byte | 3 von 4 | 0 |
+| 1600 Byte | 2 von 4 | 0 |
+
+Der ESP empfing rund 16 kB/s. `lwFail` und `oom` blieben bei 0. Das Heap-Minimum lag bei 4424 Byte, die niedrigste beobachtete Ringbelegung während der Dekodierung bei 2304 von 8192 Byte. Die serielle Diagnose meldete keine Dekodierfehler, Nachfüllzyklen oder DMA-Unterläufe.
+
+## Langzeittest mit unveränderten Pools
+
+Auf dem ESP8266 lief die Audio-Minimalfirmware mit demselben lokalen 128-kbit/s-MP3-Teststream. Zwischen der ersten und letzten seriellen Messung mit Nutzdaten lagen 30 Minuten und 13 Sekunden. Die Verbindung blieb offen. Der ESP empfing insgesamt 28.902.656 Byte und im Messintervall durchschnittlich 15.904 Byte/s. Es gab keine Dekodierfehler, Neustarts, TCP-Neuverbindungen oder WLAN-Abbrüche.
+
+| Blockgröße | Spitzenbelegung | Fehlversuche im Pool |
+|---|---:|---:|
+| 160 Byte | 6 von 6 | 79 |
+| 512 Byte | 4 von 4 | 28 |
+| 1600 Byte | 4 von 4 | 444 |
+
+Der letzte Bericht verzeichnete 446 endgültig gescheiterte lwIP-Speicheranforderungen und 0 Heap-Allokationsfehler. Poolzähler und Heap-Bericht wurden zeitversetzt ausgegeben. Der freie Heap sank auf 4424 Byte, die Ringbelegung während der Dekodierung auf 1152 Byte. Die Audioschleife meldete bis zu 1097 ms Wartezeit, 39 Nachfüllzyklen und 5176 DMA-Interrupts bei leerer Warteschlange.
+
+Die Baseline erfüllt das Ziel einer Wiedergabe ohne Nachfüllen nicht. Für den Vergleichslauf ist ein fünfter 1600-Byte-Block vorgesehen. Dabei bleiben die kleineren Pools unverändert. So lassen sich die Wirkung auf die Fehlversuche und die Kosten für den freien DRAM getrennt messen. Senderwechsel, Wiederverbindung nach WLAN-Abbruch und der Betrieb mit der vollständigen Firmware stehen ebenfalls aus.
 
 ## Statischer I²S-Speicher
 
