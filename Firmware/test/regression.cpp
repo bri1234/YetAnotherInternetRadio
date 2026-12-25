@@ -38,6 +38,43 @@ string post(const string &rows) {
            std::to_string(rows.size()) + "\r\n\r\n" + rows;
 }
 
+// Exercise the actual debouncer using the mocked active-low D5/D6/D7 pins.
+void pollKeys(unsigned mask, unsigned ticks = 4) {
+    pressed = mask;
+    while (ticks--) {
+        now += 10;
+        buttonsLoop();
+    }
+}
+
+void playbackButtonTests() {
+    assert(stationCount == 2 && stationNumber == 1 && !muted);
+    pollKeys(2); // held during startup
+    assert(stationNumber == 1);
+    pollKeys(0);
+    pollKeys(1, 2); // bounce
+    pollKeys(0);
+    assert(stationNumber == 1);
+    pollKeys(1, 12); // previous wraps once, even when held
+    assert(stationNumber == 2);
+    pollKeys(0);
+    pollKeys(2);
+    assert(stationNumber == 1);
+    pollKeys(0);
+    pollKeys(4, 12);
+    assert(muted);
+    pollKeys(0);
+    pollKeys(4);
+    assert(!muted);
+    pollKeys(0);
+    pollKeys(3);
+    assert(stationNumber == 1 && !muted);
+    pollKeys(0);
+    pollKeys(2);
+    pollKeys(0);
+    assert(stationNumber == 2);
+}
+
 void storageTests() {
     ESP.failRead = true;
     stationsBegin();
@@ -115,7 +152,7 @@ void storageTests() {
     stationsBegin();
     assert(string(station.name) == "A");
     request(post(a + b), 204);
-    changeStation(1);
+    playbackButtonTests();
     now += 3001;
     stationsLoop();
     assert(setLanguage(true));

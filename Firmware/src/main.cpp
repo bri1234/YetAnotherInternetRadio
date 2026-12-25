@@ -32,6 +32,7 @@ void setup() {
 #ifdef RADIO_FLASH_TEST
     flashTestBegin();
 #endif
+    buttonsBegin(); // No setup portal or test tone in the playback profile.
     stationsBegin();
 #ifdef RADIO_TEST_URL
     // Volatile test source. Never save the address or change the station list.
@@ -45,8 +46,14 @@ void setup() {
 }
 
 void loop() {
+#ifndef RADIO_TEST_URL
+    buttonsLoop();
+#endif
     wifiLoop();
     audioLoop();
+#ifndef RADIO_TEST_URL
+    stationsLoop(); // Do not save the temporary test stream as a station.
+#endif
     reportPlayback();
     monitorMemory();
 #ifdef RADIO_FLASH_TEST

@@ -28,10 +28,15 @@ avoid complex class hierarchies and write short comments in English.
 
 ## Playback profile
 
-The checked-in [playback_mode.h](src/playback_mode.h) selects audio-only playback
-using saved Wi-Fi credentials and a saved station. This profile leaves the OLED,
-web UI, buttons and NTP off. To configure an empty board or use the controls
-described below, set `RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild.
+The checked-in [playback_mode.h](src/playback_mode.h) selects the
+`RADIO_AUDIO_ONLY 1` playback profile. It uses saved Wi-Fi credentials,
+plays the stored station and enables Prev (D5), Next (D6) and mute (D7).
+The selected station is saved after three seconds. The lwIP mDNS responder
+resolves `radio.local` over IPv4. No HTTP service is advertised.
+
+For first-time setup, OLED, web UI, NTP or boot-time shortcuts, set
+`RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild. The temporary
+`RADIO_TEST_URL` playback test ignores button presses and leaves preferences alone.
 See [Speicherplanung.md](Speicherplanung.md) for measurements and test details.
 
 ## Build and upload over USB

@@ -13,9 +13,14 @@
 
 #include "playback_mode.h"
 #include <ESP8266WiFi.h>
+#if RADIO_AUDIO_ONLY
+#include <lwip/apps/mdns.h>
+#include "memory_monitor.h"
+#else
 #include <ESP8266mDNS.h>
 #include <WiFiManager.h>
 #include <time.h>
+#endif
 #include "network.h"
 #include "display.h"
 #include "webserver.h"
@@ -24,7 +29,19 @@ uint32_t wifiDrops;
 
 namespace {
 IPAddress current;
-#if !RADIO_AUDIO_ONLY
+#if RADIO_AUDIO_ONLY
+// The lwIP responder runs from UDP callbacks and timers. It uses the fixed
+// packet pools and has no HTTP service to advertise in this profile.
+struct netif *mdnsInterface;
+
+void startResponder() {
+    for (auto *iface = netif_list; iface; iface = iface->next) {
+        if (!netif_is_up(iface) || netif_ip4_addr(iface)->addr != uint32_t(current)) continue;
+        if (mdns_resp_add_netif(iface, "radio", 120) == ERR_OK) mdnsInterface = iface;
+        break;
+    }
+}
+#else
 bool mdns;
 #endif
 
@@ -121,6 +138,7 @@ void networkBegin(StartMode mode) {
         ESP.restart();
     }
 #else
+    mdns_resp_init();
     WiFi.begin();
 #endif
     WiFi.setAutoReconnect(true);
@@ -144,7 +162,12 @@ void wifiLoop() {
     checked = millis();
     IPAddress next = online() ? WiFi.localIP() : IPAddress();
     if (current != next) {
-#if !RADIO_AUDIO_ONLY
+#if RADIO_AUDIO_ONLY
+        if (mdnsInterface) {
+            mdns_resp_remove_netif(mdnsInterface);
+            mdnsInterface = nullptr;
+        }
+#else
         if (mdns) {
             MDNS.close();
         }
@@ -158,11 +181,11 @@ void wifiLoop() {
         current = next;
         if (current.isSet()) {
             WiFi.setSleepMode(WIFI_NONE_SLEEP);
-#if !RADIO_AUDIO_ONLY
+#if RADIO_AUDIO_ONLY
+            radioReport(PSTR("wifi ip=%u.%u.%u.%u\n"), current[0], current[1], current[2], current[3]);
+#else
             webBegin();
             displayAddress();
-#endif
-#if !RADIO_AUDIO_ONLY
             configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
 #endif
         }
@@ -177,7 +200,10 @@ void wifiLoop() {
                 WiFi.reconnect();
             }
         }
-#if !RADIO_AUDIO_ONLY
+#if RADIO_AUDIO_ONLY
+    } else if (!mdnsInterface) {
+        startResponder();
+#else
     } else if (!mdns && MDNS.begin("radio")) {
         MDNS.addService("http", "tcp", 80);
         mdns = true;

@@ -57,8 +57,9 @@ cd Firmware
 pio run -e nodemcuv2
 ```
 
-The default build currently runs in audio-only mode using saved credentials
-and a saved station. For first-time setup, OLED, buttons and the web UI,
+The default playback profile uses saved credentials and stations. Prev, Next,
+Play/Pause and mDNS name resolution for `radio.local` are active.
+For first-time setup, OLED, NTP, boot shortcuts and the web UI,
 set the Arduino branch of [playback_mode.h](Firmware/src/playback_mode.h)
 to `RADIO_AUDIO_ONLY 0` and rebuild.
 
