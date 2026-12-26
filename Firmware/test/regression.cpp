@@ -18,17 +18,35 @@ bool networkReady() {
 
 using std::string;
 
+void stepHttp() {
+    auto &p = httpPeer;
+    if (p.ack && p.queued && !webBlocked) {
+        uint16_t n = p.queued;
+        p.queued = 0;
+        assert(p.ack(p.arg, &p, n) == ERR_OK);
+    }
+    if (p.recv && !web.input.empty()) {
+        size_t n = std::min(web.input.size(), size_t(TCP_MSS));
+        if (p.outstanding + n <= TCP_WND) {
+            auto *packet = new pbuf{web.input.substr(0, n), n};
+            web.input.erase(0, n);
+            p.outstanding += n;
+            assert(p.recv(p.arg, &p, packet, ERR_OK) == ERR_OK);
+        }
+    }
+    webserverLoop();
+}
+
 void acceptRequest(const string &request) {
     web = {request, "", true};
-    pending = true;
-    webserverLoop();
-    assert(!pending);
+    assert(httpListener.accept && httpListener.accept(httpListener.arg, &httpPeer, ERR_OK) == ERR_OK);
+    stepHttp();
 }
 
 void request(const string &data, int code) {
     acceptRequest(data);
     for (int i = 0; web.live && i < 300; ++i)
-        webserverLoop();
+        stepHttp();
     assert(!web.live);
     assert(web.output.find("HTTP/1.1 " + std::to_string(code) + " ") == 0);
 }
@@ -75,6 +93,38 @@ void playbackButtonTests() {
     assert(stationNumber == 2);
 }
 
+void portalTests() {
+    auto *ap = webBeginSetup(1);
+    assert(ap);
+    request("GET / HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.back() == 43 && web.output.find("Content-Encoding: gzip") != string::npos);
+    request("GET /networks HTTP/1.1\r\n\r\n", 202);
+    assert(ap->state == WifiSetup::Scan);
+    ap->state = WifiSetup::Ready;
+    strcpy(ap->networks[0], "Kitchen");
+    ap->count = 1;
+    request("GET /networks HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("Kitchen\n") != string::npos);
+    request(post(""), 404);
+    request("POST /wifi HTTP/1.1\r\n\r\n", 403);
+    const string wifi = "POST /wifi HTTP/1.1\r\nX-Radio: 1\r\nContent-Length: ";
+    request(wifi + "4\r\n\r\na\nbc", 400);
+    request(wifi + "98\r\n\r\n", 400);
+    acceptRequest(wifi + "16\r\n\r\nKitchen\n123");
+    assert(ap->state == WifiSetup::Ready && web.output.empty());
+    web.input = "45678";
+    for (int i = 0; web.live && i < 10; ++i) stepHttp();
+    assert(!web.live && web.output.find("HTTP/1.1 202 ") == 0);
+    assert(!strcmp(ap->ssid, "Kitchen") && !strcmp(ap->password, "12345678"));
+    assert(ap->state == WifiSetup::Pending && web.output.find("12345678") == string::npos);
+    request("GET /status HTTP/1.1\r\n\r\n", 202);
+    ap->state = WifiSetup::Failed;
+    request("GET /status HTTP/1.1\r\n\r\n", 409);
+    ap->state = WifiSetup::Saved;
+    request("GET /status HTTP/1.1\r\n\r\n", 204);
+    webEnd();
+}
+
 void storageTests() {
     ESP.failRead = true;
     stationsBegin();
@@ -82,7 +132,34 @@ void storageTests() {
     ESP.failRead = false;
     stationsBegin();
     assert(storageOK && stationCount == 0 && listState == ListState::Normal);
-    webBegin();
+    portalTests();
+    assert(webBegin());
+    request("POST /wifi HTTP/1.1\r\nX-Radio: 1\r\n\r\n", 404);
+    webMemFailures = 2;
+    request("GET / HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.back() == 42);
+    // Keep the response body queued until the headers have been acknowledged.
+    acceptRequest("GET / HTTP/1.1\r\n\r\n");
+    stepHttp();
+    assert(httpPeer.queued && web.output.back() == '\n');
+    webBlocked = true;
+    stepHttp();
+    assert(web.live && web.output.back() == '\n');
+    now += 5001;
+    stepHttp();
+    assert(!web.live);
+    webBlocked = false;
+    // A reset with unread bytes must release them and permit a fresh request.
+    acceptRequest("GET / HTTP/1.1\r\nX-Pad: " + string(500, 'x'));
+    assert(httpPeer.outstanding && httpPeer.error);
+    auto reset = httpPeer.error;
+    void *arg = httpPeer.arg;
+    httpPeer = {};
+    reset(arg, ERR_VAL);
+    request("GET / HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.back() == 42);
+    request("POST /stations HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 0\r\n\r\n", 400);
+    request("POST /stations HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", 400);
     const string a = "A\thttp://a:8000/radio\n", b = "B\thttp://b\n";
     const string get = "GET /stations HTTP/1.1\r\n\r\n";
     request(post(a), 204);
@@ -138,14 +215,14 @@ void storageTests() {
     acceptRequest("GET / HTTP/1.1\r\n");
     for (int i = 0; i < 4; i++) {
         web.input += "x";
-        webserverLoop();
+        stepHttp();
         now += 1000;
     }
     assert(!web.live);
     acceptRequest(post(a).substr(0, post(a).size() - a.size()));
     for (int i = 0; i < 5; i++) {
         web.input += "x";
-        webserverLoop();
+        stepHttp();
         now += 4000;
     }
     assert(!web.live);

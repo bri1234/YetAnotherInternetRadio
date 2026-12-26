@@ -19,12 +19,12 @@ avoid complex class hierarchies and write short comments in English.
 | Firmware updates | USB only for now |
 | Target | ESP8266 NodeMCU v3 at 160 MHz with 4 MiB of 80 MHz DIO flash, including 56 KiB for station data |
 | Framework | [Arduino Core for ESP8266](https://github.com/esp8266/Arduino) 3.1.2 with PlatformIO espressif8266 4.2.1 |
-| Wi-Fi | `ESP8266WiFi` with DHCP, [WiFiManager](https://github.com/tzapu/WiFiManager) 2.0.17 for setup and `ESP8266mDNS` for `radio.local` |
+| Wi-Fi | `ESP8266WiFi` with DHCP, a built-in setup portal and lwIP mDNS for `radio.local` |
 | Audio stream | MP3 via [ESP8266Audio](https://github.com/earlephilhower/ESP8266Audio) 2.4.3 over HTTP using the lwIP2 TCP Raw API |
 | Audio output | `AudioOutputI2S` for the external PCM5102A DAC |
 | OLED | SSD1315 over I²C using U8g2 2.36.18 and `Wire` at 200 kHz, address 0x3C or 0x3D |
 | Station list | Up to 50 station names and stream URLs in two CRC-protected flash slots |
-| Web interface | `WiFiServer` for station management and `ESP8266WebServer` for the Wi-Fi setup portal |
+| Web interface | One lwIP raw TCP server for station management and Wi-Fi setup, with both pages stored as gzip in flash |
 
 ## Playback profile
 
@@ -32,9 +32,10 @@ The checked-in [playback_mode.h](src/playback_mode.h) selects the
 `RADIO_AUDIO_ONLY 1` playback profile. It uses saved Wi-Fi credentials,
 plays the stored station and enables Prev (D5), Next (D6) and mute (D7).
 The selected station is saved after three seconds. The lwIP mDNS responder
-resolves `radio.local` over IPv4. No HTTP service is advertised.
+resolves `radio.local` over IPv4 and advertises the HTTP service. Both profiles
+include the web interface and first-time Wi-Fi setup.
 
-For first-time setup, OLED, web UI, NTP or boot-time shortcuts, set
+For the playback display, NTP and the boot-time test tone, set
 `RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild. The temporary
 `RADIO_TEST_URL` playback test ignores button presses and leaves preferences alone.
 See [Speicherplanung.md](Speicherplanung.md) for measurements and test details.
@@ -185,15 +186,20 @@ UTF-8 BOM. It checks all 1 to 50 entries before replacing the list.
 
 ## Set up Wi-Fi
 
-- **Smartphone** — Hold Prev and Next while powering on the radio. This mode
-  also starts automatically on first boot if you press no buttons. Connect
-  your phone to `Radio-Setup` using the random password shown on the OLED.
-  If the portal does not open automatically, browse to `http://192.168.4.1`.
-  Select your home network and enter its Wi-Fi password.
+Hold Prev and Next (D5 + D6) during power-up, or start with no saved network.
+Connect to `Radio-Setup` using the random password shown on the OLED or
+printed on serial TX at 115200 baud. Open [192.168.4.1](http://192.168.4.1/)
+if the portal does not open automatically. Choose one of up to seven
+nearby networks or type the SSID, then enter the Wi-Fi password.
 
-Once connected, the OLED briefly shows `radio.local` and the current IP
-address. On your home network, open [radio.local](http://radio.local/) or
-the displayed IP address. No login is required. If the router goes offline,
+The radio saves the new settings only after obtaining an IP address.
+With an existing configuration, the portal closes after five minutes
+without success and the radio retries the original network. The setup
+routes are available only on the temporary access point.
+
+On your home network, open [radio.local](http://radio.local/) or use the
+IP address printed over serial. The full UI also displays the address on
+the OLED. No login is required. If the router goes offline,
 the radio keeps the saved credentials and retries the connection without
 opening the setup portal.
 
@@ -246,7 +252,7 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | File | Purpose |
 |---|---|
 | [main.cpp](src/main.cpp) | Startup sequence, scheduler and diagnostics |
-| [network.cpp](src/network.cpp) | Smartphone setup portal, DHCP, mDNS and clock synchronization |
+| [network.cpp](src/network.cpp), [setup_portal.cpp](src/setup_portal.cpp) | Smartphone setup portal, DHCP, mDNS and clock synchronization |
 | [audio.cpp](src/audio.cpp), [stream.h](src/stream.h), [stream_tcp.h](src/stream_tcp.h) | Raw TCP, HTTP, ICY metadata, MP3 ring buffer, decoder and I²S |
 | [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 21 characters each |
 | [stations.cpp](src/stations.cpp) | Flash slots for stations and a journal for selection and language |
@@ -294,7 +300,7 @@ the theoretical playback times for full buffers are as follows.
 
 | Buffer | Size | Playback time |
 |---|---:|---:|
-| MP3 over HTTP, audio only | 17 KiB | 1,088 ms |
+| MP3 over HTTP, audio only | 16 KiB | 1,024 ms |
 | MP3 over HTTP, full UI | 8 KiB | 512 ms |
 | TCP FIFO, before HTTP parsing | 4,380 bytes | up to 273.8 ms |
 | Decoded PCM | 6 KiB | 34.8 ms |
@@ -342,7 +348,7 @@ and verifies the required IRAM after linking (20,480 bytes for audio only,
 The MP3 decoder, HTTP transport state and MP3 ring storage are static.
 The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
 PlatformIO's static RAM figure includes the ring and DMA storage.
-The network and portal libraries also allocate RAM at runtime. The firmware sends a diagnostic
+The Wi-Fi SDK can still allocate RAM at runtime. The firmware sends a diagnostic
 line over TX every five seconds.
 
 | Field | Meaning |

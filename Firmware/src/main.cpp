@@ -22,6 +22,22 @@
 
 #include "playback_mode.h"
 
+namespace {
+void measureLoop(uint32_t begin) {
+    static uint32_t window = begin, active;
+    // Includes interrupts and blocking calls inside loop(), excludes time
+    // returned to the SDK between iterations.
+    const uint32_t end = micros();
+    active += end - begin;
+    recordLoopTime(end - begin);
+    if (end - window >= 1000000) {
+        measurements.loopPct = uint64_t(active) * 100 / (end - window);
+        active = 0;
+        window = end;
+    }
+}
+} // namespace
+
 #if RADIO_AUDIO_ONLY
 #ifdef RADIO_FLASH_TEST
 #include "../test/flash_check.h"
@@ -32,7 +48,7 @@ void setup() {
 #ifdef RADIO_FLASH_TEST
     flashTestBegin();
 #endif
-    buttonsBegin(); // No setup portal or test tone in the playback profile.
+    const StartMode mode = buttonsBegin();
     stationsBegin();
 #ifdef RADIO_TEST_URL
     // Volatile test source. Never save the address or change the station list.
@@ -42,15 +58,21 @@ void setup() {
     muted = true;
 #endif
     radioReport(PSTR("audio only storage=%u station=%u\n"), storageOK, stationNumber);
-    networkBegin(StartMode::Normal);
+    networkBegin(mode);
 }
 
 void loop() {
+    const uint32_t begin = micros();
 #ifndef RADIO_TEST_URL
     buttonsLoop();
 #endif
+    const uint32_t wifiStart = micros();
     wifiLoop();
+    measurements.wifiMaxUs = std::max<uint32_t>(measurements.wifiMaxUs, micros() - wifiStart);
     audioLoop();
+    const uint32_t webStart = micros();
+    webserverLoop();
+    measurements.webMaxUs = std::max<uint32_t>(measurements.webMaxUs, micros() - webStart);
 #ifndef RADIO_TEST_URL
     stationsLoop(); // Do not save the temporary test stream as a station.
 #endif
@@ -59,6 +81,7 @@ void loop() {
 #ifdef RADIO_FLASH_TEST
     flashTestStep();
 #endif
+    measureLoop(begin);
 }
 #else
 namespace {
@@ -168,7 +191,6 @@ void loop() {
         monitorMemory();
         return;
     }
-    static uint32_t window = micros(), active;
     const uint32_t begin = micros();
     step(1, buttonsLoop, 100);
     step(2, displayLoop, 2000);
@@ -180,15 +202,6 @@ void loop() {
     measurements.wifiMaxUs = timing[4].maximum;
     report();
     monitorMemory();
-    // Includes interrupts and blocking calls inside loop(), excludes time
-    // returned to the SDK between iterations.
-    const uint32_t end = micros();
-    active += end - begin;
-    recordLoopTime(end - begin);
-    if (end - window >= 1000000) {
-        measurements.loopPct = uint64_t(active) * 100 / (end - window);
-        active = 0;
-        window = end;
-    }
+    measureLoop(begin);
 }
 #endif

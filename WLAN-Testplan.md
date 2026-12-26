@@ -142,6 +142,14 @@ Bei 80 MHz dauerten die ersten vier Läufe jeweils bis zum ersten vollständigen
 
 **Dauerbetrieb noch offen.** An der endgültigen Stromversorgung mehrere echte Kaltstarts und mindestens 24 Stunden bei normaler sowie erhöhter Gehäusetemperatur innerhalb der Bauteilspezifikationen prüfen. Die [Testanleitung](Firmware/README.md#verify-flash-timing-on-a-particular-module) beschreibt den Prüfmodus und die Logauswertung. Bei reproduzierbaren CRC- oder Startfehlern wieder auf 40 MHz gehen und mit identischen Bedingungen vergleichen. Netzwerkpausen mit unveränderten Prüfsummen gesondert untersuchen.
 
+## Webserver und WLAN-Einrichtung
+
+Der Standardbuild mit 80 MHz DIO, 16 KiB MP3-Ring und 4.380 Byte TCP-FIFO spielte den gespeicherten Sender mit 128 kbit/s und 48 kHz. Chromium lud die Senderliste dreimal. Zwölf weitere Durchläufe mit je sieben HTTP-Anfragen prüften die GZIP-Seite bytegenau, die unveränderte Senderliste, die Diagnose, die Testergebnisse, den Audioteststatus und die Sperre der beiden Einrichtungsrouten im Heimnetz.
+
+Bis zum Bericht nach 145 Sekunden blieben Nachfüllungen, leere DMA-Interrupts, TCP-Neuversuche, WLAN-Abbrüche und endgültig fehlgeschlagene Speicheranforderungen bei null. Die zwei Decoderfehler beim Einstieg wiederholten sich nicht. Die längste gemessene Wartezeit betrug 520 ms, das Heap-Minimum 2.576 Byte. Bei zwei Messreihen für `radio.local` beantwortete das Radio zunächst eine von drei und anschließend fünf von fünf Multicast-Anfragen.
+
+Im separaten Testbuild startete der Zugangspunkt, der Scan fand vier Netze und die Rückkehr zum gespeicherten WLAN gelang. Das Speichern neuer Zugangsdaten wurde nur simuliert. Beim lokalen 128-kbit/s-Test mit einer Sekunde Sendepause alle zwölf Sekunden trat innerhalb der ersten 94 Sekunden eine Nachfüllung auf. Eine höhere Startschwelle brachte in einem weiteren Lauf mit zusätzlichen Netzwerkpausen bis 5,6 Sekunden keine verlässliche Verbesserung und wurde zurückgenommen. Die Kurztests belegen keine garantierte Überbrückung einer Sekunde.
+
 ## Separater WLAN-Dauertest ohne Decoder (noch offen)
 
 30 Minuten mit lokalem TCP-Server auf dem PC und fortlaufend prüfbaren Testdaten bei 128 kbit/s. ESP8266 mit lwIP2 Raw API und 8192 Byte Ringpuffer. Nach Vorfüllung zeitgesteuert 16 000 Byte/s entnehmen. MP3, I2S, Display und Webserver deaktivieren.

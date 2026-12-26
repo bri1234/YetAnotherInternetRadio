@@ -15,6 +15,9 @@
 #define snprintf_P snprintf
 #define memcpy_P memcpy
 #define strncpy_P strncpy
+#define strncmp_P strncmp
+#define strcasecmp_P strcasecmp
+#define strncasecmp_P strncasecmp
 using PGM_P = const char *;
 #define pgm_read_word(p) (*(p))
 using __FlashStringHelper = char;
@@ -32,7 +35,7 @@ inline uint32_t millis() {
 }
 inline void delay(uint32_t ms) { now += ms; }
 inline void yield() {}
-inline const uint8_t page[] = {42};
+inline const uint8_t page[] = {42}, setupPage[] = {43};
 
 struct MockAddress {};
 struct IPAddress {
@@ -94,64 +97,6 @@ struct Connection {
     bool live = true;
 };
 inline Connection web, streamSocket;
-inline bool pending;
-struct WiFiClient {
-    Connection *socket = nullptr;
-    virtual ~WiFiClient() = default;
-    operator bool() const {
-        return connected();
-    }
-    void setTimeout(int) {}
-    bool connect(IPAddress, int) {
-        socket = &streamSocket;
-        return true;
-    }
-    bool connect(const char *, int) {
-        return connect(IPAddress{}, 0);
-    }
-    bool connected() const {
-        return socket && socket->live;
-    }
-    int available() {
-        return socket ? socket->input.size() : 0;
-    }
-    int availableForWrite() {
-        return 1024;
-    }
-    int read(uint8_t *dst, size_t n) {
-        auto &s = socket->input;
-        n = std::min(n, s.size());
-        memcpy(dst, s.data(), n);
-        s.erase(0, n);
-        return n;
-    }
-    template <class T> size_t write(const T *s, size_t n) {
-        socket->output.append(reinterpret_cast<const char *>(s), n);
-        return n;
-    }
-    size_t write_P(const char *s, size_t n) {
-        return write(s, n);
-    }
-    size_t print(const char *s) {
-        return write(s, strlen(s));
-    }
-    void stop(int) {
-        if (socket)
-            socket->live = false;
-    }
-};
-struct WiFiServer {
-    explicit WiFiServer(int) {}
-    void begin(int, int) {}
-    void stop() {}
-    WiFiClient accept() {
-        WiFiClient c;
-        if (pending)
-            c.socket = &web;
-        pending = false;
-        return c;
-    }
-};
 // The decoder and DMA are stand-ins. Only a synthetic sync word succeeds.
 constexpr size_t MAD_BUFFER_GUARD = 8;
 using mad_fixed_t = int32_t;

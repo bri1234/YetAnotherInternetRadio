@@ -13,11 +13,19 @@
 
 #pragma once
 
-/// Start the station editor's HTTP listener on port 80.
-void webBegin();
+#include <stdint.h>
 
-/// Close the listener and release the current client.
+// Used only before playback, sharing the upload index's storage.
+struct WifiSetup {
+    enum State : uint8_t { Idle, Scan, Scanning, Ready, Pending, Connecting, Failed, Saved };
+    char networks[7][33];
+    char ssid[33], password[65];
+    uint8_t count;
+    State state;
+};
+
+/// The editor and the setup portal never listen at the same time.
+bool webBegin(uint32_t address = 0);
+WifiSetup *webBeginSetup(uint32_t address);
 void webEnd();
-
-/// Accept a client or advance its request or response by one pass.
 void webserverLoop();

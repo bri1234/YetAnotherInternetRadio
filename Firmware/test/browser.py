@@ -87,5 +87,39 @@ with sync_playwright() as playwright:
     page.click("#save")
     expect(page.locator("#status")).to_have_text("Gespeichert")
     assert saved == [original]
+
+    setup = (Path(__file__).resolve().parents[1] / "web/setup.html").read_bytes()
+    attempts = []
+
+    def portal(route):
+        req = route.request
+        if req.url.endswith("/networks"):
+            route.fulfill(body="Küche\nStudio\n", content_type="text/plain; charset=utf-8")
+        elif req.url.endswith("/wifi"):
+            assert req.method == "POST" and req.headers["x-radio"] == "1"
+            attempts.append(req.post_data)
+            route.fulfill(status=202)
+        elif req.url.endswith("/status"):
+            route.fulfill(status=409 if len(attempts) == 1 else 204)
+        else:
+            route.fulfill(body=setup, content_type="text/html; charset=utf-8")
+
+    page = browser.new_page(locale="de-DE", viewport={"width": 360, "height": 780})
+    page.route("**/*", portal)
+    page.goto("http://192.168.4.1/")
+    page.select_option("#found", "Küche")
+    expect(page.locator("#ssid")).to_have_value("Küche")
+    page.fill("#pass", "short")
+    page.click("button")
+    expect(page.locator("#msg")).to_contain_text("Länge")
+    assert not attempts
+    page.fill("#pass", "test1234")
+    page.click("button")
+    expect(page.locator("#msg")).to_contain_text("erneut")
+    expect(page.locator("#pass")).to_have_value("")
+    page.fill("#ssid", "Other")
+    page.click("button")
+    expect(page.locator("#msg")).to_contain_text("Gespeichert")
+    assert attempts == ["Küche\ntest1234", "Other\n"]
     browser.close()
-    print("Audio test, station export and import tests passed.")
+    print("Audio, station export/import and Wi-Fi setup tests passed.")

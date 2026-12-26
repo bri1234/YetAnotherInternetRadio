@@ -11,9 +11,9 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
-#include "playback_mode.h"
-#if !RADIO_AUDIO_ONLY
-#include <ESP8266WiFi.h>
+#include <Arduino.h>
+#include <new>
+#include "http_tcp.h"
 #include "audio.h"
 #include "stations.h"
 #include "webserver.h"
@@ -21,8 +21,7 @@
 
 namespace {
 // One short read or write per pass, including for slow clients.
-WiFiServer server(80);
-WiFiClient client;
+HttpTcp client;
 /// Request and response stages for the single active client.
 enum class Stage {
     Request,
@@ -30,11 +29,15 @@ enum class Stage {
     Body,
     Verify,
     Reply,
-    Sending
+    Sending,
+    Closing
 };
 /// Supported web interface endpoints.
 enum class Route {
     None,
+    Networks,
+    Credentials,
+    Status,
     Page,
     Diagnostics,
     Results,
@@ -53,102 +56,107 @@ StreamTest requestedTest;
 Stage stage;
 uint32_t activity, started;
 size_t headerBytes;
-char line[1408]; // Also holds a diagnostic snapshot between partial writes.
-size_t used, remaining = SIZE_MAX, offset;
-StationUpload incoming;
-int response;
-bool authorized, active;
+// A request line, one TSV row, a response header or one response block.
+alignas(4) char line[MaxLine + 1];
+static_assert(sizeof(line) >= 384);
 
-/// Close the client and reset the request parser.
-void reset() {
-    client.stop(1);
-    client = WiFiClient();
+size_t used, remaining = SIZE_MAX, offset;
+union WebWork {
+    StationUpload incoming;
+    WifiSetup setup;
+} work;
+static_assert(sizeof(WifiSetup) <= sizeof(StationUpload));
+bool portal;
+int response;
+bool authorized;
+
+void startRequest() {
     stage = Stage::Request;
     route = Route::None;
     authorized = false;
-    used = offset = 0;
+    used = offset = headerBytes = 0;
     remaining = SIZE_MAX;
+    started = activity = millis();
 }
 
 /// Set the HTTP status and schedule the response headers.
 void reply(int code) {
     response = code;
+    used = offset = 0;
     stage = Stage::Reply;
 }
 
 /// Parse a request or header line and dispatch the request after the blank line.
 void parseLine() {
     if (stage == Stage::Request) {
-        if (!strncmp(line, "GET / HTTP/", 11)) {
+        if (portal) {
+            if (!strncmp_P(line, PSTR("GET /networks HTTP/"), 19)) route = Route::Networks;
+            else if (!strncmp_P(line, PSTR("GET /status HTTP/"), 17)) route = Route::Status;
+            else if (!strncmp_P(line, PSTR("POST /wifi HTTP/"), 16)) route = Route::Credentials;
+            else if (!strncmp_P(line, PSTR("GET /"), 5)) route = Route::Page;
+            else return reply(404);
+        } else if (!strncmp_P(line, PSTR("GET / HTTP/"), 11)) {
             route = Route::Page;
-        } else if (!strncmp(line, "GET /diagnose HTTP/", 19)) {
+        } else if (!strncmp_P(line, PSTR("GET /diagnose HTTP/"), 19)) {
             route = Route::Diagnostics;
-        } else if (!strncmp(line, "GET /stream-tests HTTP/", 23)) {
+        } else if (!strncmp_P(line, PSTR("GET /stream-tests HTTP/"), 23)) {
             route = Route::Results;
-        } else if (!strncmp(line, "POST /stream-test/", 18) && line[18] >= '1' &&
-                   line[18] <= '4' && !strncmp(line + 19, " HTTP/", 6)) {
+        } else if (!strncmp_P(line, PSTR("POST /stream-test/"), 18) && line[18] >= '1' &&
+                   line[18] <= '4' && !strncmp_P(line + 19, PSTR(" HTTP/"), 6)) {
             requestedTest = StreamTest(line[18] - '0');
             route = Route::RunTest;
-        } else if (!strncmp(line, "GET /stations HTTP/", 19)) {
+        } else if (!strncmp_P(line, PSTR("GET /stations HTTP/"), 19)) {
             route = Route::Stations;
-        } else if (!strncmp(line, "POST /stations HTTP/", 20)) {
+        } else if (!strncmp_P(line, PSTR("POST /stations HTTP/"), 20)) {
             route = Route::Save;
-        } else if (!strncmp(line, "POST /audio-test/left HTTP/", 27)) {
+        } else if (!strncmp_P(line, PSTR("POST /audio-test/left HTTP/"), 27)) {
             route = Route::TestLeft;
-        } else if (!strncmp(line, "POST /audio-test/right HTTP/", 28)) {
+        } else if (!strncmp_P(line, PSTR("POST /audio-test/right HTTP/"), 28)) {
             route = Route::TestRight;
-        } else if (!strncmp(line, "POST /audio-test/mp3 HTTP/", 26)) {
+        } else if (!strncmp_P(line, PSTR("POST /audio-test/mp3 HTTP/"), 26)) {
             route = Route::TestMp3;
-        } else if (!strncmp(line, "GET /audio-test HTTP/", 21)) {
+        } else if (!strncmp_P(line, PSTR("GET /audio-test HTTP/"), 21)) {
             route = Route::TestStatus;
-        } else if (!strncmp(line, "POST /de HTTP/", 14)) {
+        } else if (!strncmp_P(line, PSTR("POST /de HTTP/"), 14)) {
             route = Route::German;
-        } else if (!strncmp(line, "POST /en HTTP/", 14)) {
+        } else if (!strncmp_P(line, PSTR("POST /en HTTP/"), 14)) {
             route = Route::English;
         } else {
             return reply(404);
         }
         stage = Stage::Headers;
     } else if (*line) {
-        if (!strncasecmp(line, "Content-Length:", 15)) {
+        if (!strncasecmp_P(line, PSTR("Content-Length:"), 15)) {
+            if (remaining != SIZE_MAX) return reply(400);
             char *end;
             remaining = strtoul(line + 15, &end, 10);
             if (end == line + 15 || *end || remaining > MaxStations * MaxLine) {
                 reply(400);
             }
         }
+        if (!strncasecmp_P(line, PSTR("Transfer-Encoding:"), 18)) return reply(400);
         // A custom header prevents cross-origin form submissions.
-        if (!strcasecmp(line, "X-Radio: 1")) {
+        if (!strcasecmp_P(line, PSTR("X-Radio: 1"))) {
             authorized = true;
         }
     } else if (route == Route::Page) {
         reply(200);
-    } else if (route == Route::Diagnostics) {
-        // The request line buffer is available until the response is sent.
-        const auto &m = measurements;
-        int length = snprintf_P(line, sizeof(line),
-            PSTR("uptime_ms=%u rate_hz=%u frames=%u pcm_pairs=%u\n"
-                 "mp3_refills=%u retries=%u sync_skips=%u mad_errors=%u last_mad=0x%x\n"
-                 "dma_low=%u after_decode=%u max_decode_us=%u max_pcm_gap_us=%u\n"
-                 "delta=%u swapped_delta=%u\n"),
-            millis(), m.rate, m.frames, m.pairs, underruns, audioStats.retries,
-            m.syncSkips, audioStats.decodeErrors - m.syncSkips, m.lastMadError,
-            m.dmaLow, m.dmaAfterDecode, m.maxDecodeUs, m.maxBlockGapUs,
-            m.delta, m.swappedDelta);
-        if (length <= 0 || size_t(length) >= sizeof(line)) {
-            return reply(500);
+    } else if (portal) {
+        auto &ap = work.setup;
+        if (route == Route::Networks) {
+            if (ap.state == WifiSetup::Idle || ap.state == WifiSetup::Failed)
+                ap.state = WifiSetup::Scan;
+            return reply(ap.state == WifiSetup::Ready ? 200 : 202);
         }
-        const size_t room = sizeof(line) - length;
-        const int streamLength = describeStream(line + length, room);
-        if (streamLength <= 0 || size_t(streamLength) >= room) {
-            return reply(500);
-        }
-        remaining = length + streamLength;
-        reply(200);
-    } else if (route == Route::Results) {
-        const int length = describeTests(line, sizeof(line));
-        if (length < 0) return reply(500);
-        remaining = length;
+        if (route == Route::Status)
+            return reply(ap.state == WifiSetup::Saved ? 204 :
+                         ap.state == WifiSetup::Connecting || ap.state == WifiSetup::Pending ? 202 : 409);
+        if (!authorized) return reply(403);
+        if (remaining < 2 || remaining > 97) return reply(400);
+        if (ap.state != WifiSetup::Ready && ap.state != WifiSetup::Failed &&
+            ap.state != WifiSetup::Idle) return reply(409);
+        stage = Stage::Body;
+    } else if (route == Route::Diagnostics || route == Route::Results) {
         reply(200);
     } else if (route == Route::TestStatus) {
         reply(204);
@@ -174,25 +182,39 @@ void parseLine() {
         if (remaining == SIZE_MAX) {
             return reply(400);
         }
-        if (!incoming.begin(remaining)) return reply(500);
-        if (!remaining) return reply(incoming.commit() ? 204 : 500);
+        if (!work.incoming.begin(remaining)) return reply(500);
+        if (!remaining) return reply(work.incoming.commit() ? 204 : 500);
         stage = Stage::Body;
     } else {
         reply(setLanguage(route == Route::English) ? 204 : 500);
     }
 }
 
-/// Read a bounded batch of input and validate TSV rows before installing an upload.
+void credentials() {
+    line[used] = 0;
+    char *split = strchr(line, '\n');
+    auto &ap = work.setup;
+    if (!split || split == line || split - line > 32 || strchr(split + 1, '\n') || strchr(line, '\r'))
+        return reply(400);
+    *split++ = 0;
+    size_t n = strlen(split);
+    if ((n && n < 8) || n > 64 || (n == 64 && strspn(split, "0123456789abcdefABCDEF") != n))
+        return reply(400);
+    strcpy(ap.ssid, line);
+    strcpy(ap.password, split);
+    memset(line, 0, sizeof(line));
+    ap.state = WifiSetup::Pending;
+    reply(202);
+}
+
 void receive() {
     uint8_t bytes[192];
-    int available = client.available();
-    if (available <= 0) {
+    int count = client.read(bytes, sizeof(bytes));
+    if (!count) {
+        if (client.ended()) client.close();
         return;
     }
-    int count = client.read(bytes, std::min(sizeof(bytes), size_t(available)));
-    if (count > 0) {
-        activity = millis();
-    }
+    activity = millis();
     for (int i = 0; i < count && stage != Stage::Reply; ++i) {
         char c = bytes[i];
         if (stage != Stage::Body && ++headerBytes > 4096) {
@@ -206,16 +228,21 @@ void receive() {
                 return reply(400);
             }
             --remaining;
+            if (route == Route::Credentials) {
+                line[used++] = c;
+                if (!remaining) return credentials();
+                continue;
+            }
             if (used >= MaxLine) {
                 return reply(400);
             }
             if (c == '\n') {
                 line[used] = 0;
-                if (!incoming.index.add(incoming.written, line)) {
+                if (!work.incoming.index.add(work.incoming.written, line)) {
                     return reply(400);
                 }
                 line[used++] = '\n';
-                if (!incoming.append(line, used)) return reply(500);
+                if (!work.incoming.append(line, used)) return reply(500);
                 used = 0;
             } else {
                 line[used++] = c;
@@ -240,119 +267,133 @@ void receive() {
 }
 
 void verifyUpload() {
-    if (!incoming.verifyStep(line, 384)) return reply(500);
-    if (incoming.checked == incoming.size) reply(incoming.commit() ? 204 : 500);
+    if (!work.incoming.verifyStep(line, 384)) return reply(500);
+    if (work.incoming.checked == work.incoming.size) reply(work.incoming.commit() ? 204 : 500);
 }
 
-/// Send the response headers or one body segment when the socket has room.
-void sendStep() {
-    const bool html = route == Route::Page;
-    size_t size = 0;
-    if (response == 200) {
-        if (route == Route::Diagnostics || route == Route::Results) {
-            size = remaining;
-        } else if (html) {
-            size = sizeof(page);
-        } else if (route == Route::Stations) {
-            size = stationListSize();
+// A close-delimited response lets us format diagnostics one block at a time.
+int nextReport() {
+    if (route == Route::Results) {
+        while (offset < 4) {
+            int n = describeTest(line, sizeof(line), offset++);
+            if (n) return n;
         }
+        return 0;
     }
-    int space = client.availableForWrite();
-    if (space <= 0) {
-        return;
+    if (!offset) {
+        ++offset;
+        const auto &m = measurements;
+        return snprintf_P(line, sizeof(line),
+            PSTR("uptime_ms=%u rate_hz=%u frames=%u pcm_pairs=%u\n"
+                 "mp3_refills=%u retries=%u sync_skips=%u mad_errors=%u last_mad=0x%x\n"
+                 "dma_low=%u after_decode=%u max_decode_us=%u max_pcm_gap_us=%u\n"
+                 "delta=%u swapped_delta=%u\n"),
+            millis(), m.rate, m.frames, m.pairs, underruns, audioStats.retries,
+            m.syncSkips, audioStats.decodeErrors - m.syncSkips, m.lastMadError,
+            m.dmaLow, m.dmaAfterDecode, m.maxDecodeUs, m.maxBlockGapUs,
+            m.delta, m.swappedDelta);
     }
+    if (offset > 2) return 0;
+    return describeStream(line, sizeof(line), offset++ - 1);
+}
+
+void sendStep() {
+    if (client.busy()) return;
+    if (stage == Stage::Closing) return client.close();
+    const bool html = route == Route::Page && response == 200;
+    const bool report = response == 200 && (route == Route::Diagnostics || route == Route::Results);
     if (stage == Stage::Reply) {
-        if (space < 256) {
-            return;
+        remaining = 0;
+        if (html) remaining = portal ? sizeof(setupPage) : sizeof(page);
+        else if (response == 200 && route == Route::Stations) remaining = stationListSize();
+        else if (response == 200 && route == Route::Networks) {
+            for (unsigned i = 0; i < work.setup.count; ++i)
+                remaining += strlen(work.setup.networks[i]) + 1;
         }
         const char *extra = "";
-        if (route == Route::Stations && listState == ListState::Backup) {
-            extra = "X-Radio-Backup: 1\r\n";
-        } else if ((route == Route::TestMp3 || route == Route::TestLeft || route == Route::TestRight ||
-                    route == Route::TestStatus) && channelTestActive()) {
+        if (route == Route::Stations && listState == ListState::Backup) extra = "X-Radio-Backup: 1\r\n";
+        if ((route == Route::TestMp3 || route == Route::TestLeft || route == Route::TestRight ||
+             route == Route::TestStatus) && channelTestActive()) {
             extra = playback == Playback::TestMp3 ? "X-Radio-Channel: mp3\r\n"
                   : playback == Playback::TestLeft ? "X-Radio-Channel: left\r\n"
                                                    : "X-Radio-Channel: right\r\n";
         }
-        char header[256];
-        int n = snprintf_P(header, sizeof(header),
-                           PSTR("HTTP/1.1 %d %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
-                                "X-Content-Type-Options: nosniff\r\nContent-Language: %s\r\n"
-                                "%sContent-Type: %s\r\nContent-Length: %u\r\n\r\n"),
-                           response, response < 300 ? "OK" : "Error", english ? "en" : "de",
-                           extra,
-                           html ? "text/html; charset=utf-8\r\nContent-Encoding: gzip"
-                                : "text/plain; charset=utf-8",
-                           unsigned(size));
-        if (n <= 0 || size_t(n) >= sizeof(header) || client.write(header, n) != size_t(n)) {
-            return reset();
+        char length[32] = {};
+        if (!report && response != 204)
+            snprintf_P(length, sizeof(length), PSTR("Content-Length: %u\r\n"), unsigned(remaining));
+        int n = snprintf_P(line, sizeof(line),
+            PSTR("HTTP/1.1 %d %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
+                 "X-Content-Type-Options: nosniff\r\nContent-Language: %s\r\n"
+                 "%sContent-Type: %s\r\n%s\r\n"),
+            response, response < 300 ? "OK" : "Error", english ? "en" : "de", extra,
+            html ? "text/html; charset=utf-8\r\nContent-Encoding: gzip" : "text/plain; charset=utf-8",
+            length);
+        if (n <= 0 || size_t(n) >= sizeof(line)) return client.close(true);
+        if (!client.write(line, n)) return;
+        stage = remaining || report ? Stage::Sending : Stage::Closing;
+    } else if (report) {
+        if (!used) {
+            int n = nextReport();
+            if (!n) return client.close();
+            if (n < 0 || size_t(n) >= sizeof(line)) return client.close(true);
+            used = n;
         }
-        stage = Stage::Sending;
+        if (!client.write(line, used)) return;
+        used = 0;
     } else {
-        size_t n = std::min(size - offset, std::min(size_t(space), size_t(384)));
-        const char *data = line;
-        if (route == Route::Diagnostics || route == Route::Results) {
-            data = line + offset;
-        } else if (html) {
-            memcpy_P(line, page + offset, n);
-        } else if (!readStations(offset, line, n)) {
-            return reset();
-        }
-        if (client.write(data, n) != n) {
-            return reset();
-        }
+        const size_t n = std::min(remaining, size_t(384));
+        if (html) {
+            const uint8_t *source = portal ? setupPage : page;
+            memcpy_P(line, source + offset, n);
+        } else if (route == Route::Networks) {
+            size_t pos = 0;
+            for (unsigned i = 0; i < work.setup.count; ++i) {
+                const char *ssid = work.setup.networks[i];
+                size_t len = strlen(ssid);
+                memcpy(line + pos, ssid, len);
+                pos += len;
+                line[pos++] = '\n';
+            }
+        } else if (!readStations(offset, line, n)) return client.close(true);
+        if (!client.write(line, n)) return;
         offset += n;
+        remaining -= n;
+        if (!remaining) stage = Stage::Closing;
     }
     activity = millis();
-    if (offset >= size) {
-        reset();
-    }
 }
 } // namespace
 
-void webBegin() {
+bool webBegin(uint32_t address) {
     webEnd();
-    server.begin(80, 2);
-    active = true;
+    new (&work.incoming) StationUpload{};
+    return client.listen(address);
+}
+
+WifiSetup *webBeginSetup(uint32_t address) {
+    webEnd();
+    if (!address || !client.listen(address)) return nullptr;
+    portal = true;
+    return new (&work.setup) WifiSetup{};
 }
 
 void webEnd() {
-    if (!active) {
-        return;
+    client.stop();
+    if (portal) {
+        memset(&work.setup, 0, sizeof(work.setup));
+        memset(line, 0, sizeof(line));
+        portal = false;
     }
-    reset();
-    server.stop();
-    active = false;
 }
 
 void webserverLoop() {
-    if (!active) {
-        return;
-    }
-    if (!client.connected() && !client.available()) {
-        if (stage != Stage::Request || used) {
-            reset();
-        }
-        client = server.accept();
-        if (client) {
-            started = activity = millis();
-            headerBytes = 0;
-            client.setTimeout(2);
-        }
-        return;
-    }
+    if (!client.connected()) return;
+    if (client.opened()) startRequest();
     const bool headers = stage == Stage::Request || stage == Stage::Headers;
     if (millis() - started >= (headers ? 3000U : 15000U) ||
-        millis() - activity > (stage == Stage::Request ? 800U : 5000U)) {
-        return reset();
-    }
-    if (stage == Stage::Verify) {
-        verifyUpload();
-    } else if (stage == Stage::Reply || stage == Stage::Sending) {
-        sendStep();
-    } else {
-        receive();
-    }
+        millis() - activity > (stage == Stage::Request ? 800U : 5000U))
+        return client.close(true);
+    if (stage == Stage::Verify) verifyUpload();
+    else if (stage >= Stage::Reply) sendStep();
+    else receive();
 }
-
-#endif

@@ -67,7 +67,7 @@ void monitorMemory() {
         if (slot == 1 && rings[1].low == UINT32_MAX) {
             unsigned peaks[2], misses[2];
             radio_pool_stats(peaks, misses);
-            radioReport(PSTR("mem wifiRX=%u/16 wifiTX=%u/8 rxMiss=%u txMiss=%u\n"),
+            radioReport(PSTR("mem wifiRX=%u/16 wifiTX=%u/10 rxMiss=%u txMiss=%u\n"),
                         peaks[0], peaks[1], misses[0], misses[1]);
         } else if (slot < 2) {
             const Range &r = rings[slot];

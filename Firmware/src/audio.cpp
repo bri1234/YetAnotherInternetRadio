@@ -742,25 +742,26 @@ void reportPlayback() {
 }
 #endif
 
-int describeStream(char *dest, size_t capacity) {
+int describeStream(char *dest, size_t capacity, unsigned part) {
     const auto &s = counters;
     char last[12] = {};
     strncpy_P(last, reinterpret_cast<PGM_P>(audioStats.lastError ? audioStats.lastError : F("none")),
               sizeof(last) - 1);
-    return snprintf_P(dest, capacity,
+    if (!part) return snprintf_P(dest, capacity,
         PSTR("sleep_off=%u rssi_dbm=%d socket_Bps=%u mp3_Bps=%u max_wait_ms=%u\n"
              "socket_bytes=%u mp3_bytes=%u icy_interval=%u icy_blocks=%u icy_bytes=%u\n"
              "ring=%u capacity=%u min_ring=%u decoded_bytes=%u discarded_bytes=%u\n"
              "bad_boundaries=%u last_bad_offset=%u\n"
-             "pre_checked=%u pre_bad=%u pre_last=%u ring_changes=%u\n"
-             "wifi_max_us=%u tcp_max_us=%u display_max_us=%u web_max_us=%u wifi_drops=%u last_error=%s\n"
-             "dma_bytes=%u dma_empty=%u heap=%u avg_decode_us=%u decode_pct=%u pump_pct=%u loop_pct=%u\n"
-             "local_mp3=%u test_frames=%u test_errors=%u test_empty=%u test_dma_bytes=%u\n"),
+             "pre_checked=%u pre_bad=%u pre_last=%u ring_changes=%u\n"),
         unsigned(WiFi.getSleepMode() == WIFI_NONE_SLEEP), int(WiFi.RSSI()),
         s.socketRate, s.audioRate, s.maxWait, s.received, s.audio, s.interval,
         body.metadataBlocks, body.metadataBytes, unsigned(ring.size()), unsigned(ring.capacity()),
         s.minimum, s.consumed, s.discarded, s.badBoundaries, s.lastBadOffset,
-        s.checked, s.broken, s.lastBroken, s.ringChanges,
+        s.checked, s.broken, s.lastBroken, s.ringChanges);
+    return snprintf_P(dest, capacity,
+        PSTR("wifi_max_us=%u tcp_max_us=%u display_max_us=%u web_max_us=%u wifi_drops=%u last_error=%s\n"
+             "dma_bytes=%u dma_empty=%u heap=%u avg_decode_us=%u decode_pct=%u pump_pct=%u loop_pct=%u\n"
+             "local_mp3=%u test_frames=%u test_errors=%u test_empty=%u test_dma_bytes=%u\n"),
         measurements.wifiMaxUs, measurements.tcpMaxUs, measurements.displayMaxUs,
         measurements.webMaxUs, wifiDrops, last,
         outputOn ? radioDmaWords * 64 : 0, unsigned(radioDmaEmpty), unsigned(ESP.getFreeHeap()),
@@ -789,25 +790,19 @@ bool startStreamTest(StreamTest mode) {
     return true;
 }
 
-int describeTests(char *dest, size_t capacity) {
-    size_t used = 0;
-    unsigned index = 0;
-    for (const Result &r : results) {
-        ++index;
-        if (r.state == Outcome::Unused) continue;
-        const uint32_t scale = r.elapsed ? r.elapsed * 10 : 1;
-        const unsigned loop = r.loopUs > r.yieldUs ? (r.loopUs - r.yieldUs) / scale : 0;
-        int n = snprintf_P(dest + used, capacity - used,
-            PSTR("mode=%u state=%u station=%u ms=%u bytes=%u steady_Bps=%u wait_ms=%u "
-                 "heap_min=%u block_min=%u dma=%u frames=%u errors=%u refills=%u empty=%u "
-                 "checked=%u bad=%u loop_pct=%u pump_pct=%u yield_ms=%u rssi_min=%d\n"),
-            index, unsigned(r.state), r.stationId, r.elapsed, r.bytes, r.steadyRate, r.wait,
-            r.heap, r.largest, r.dma, r.frames, r.errors, r.refills, r.empty, r.checked, r.broken,
-            std::min(100U, loop), std::min(100U, unsigned(r.pumpUs / scale)), r.yieldUs / 1000, int(r.weakest));
-        if (n <= 0 || size_t(n) >= capacity - used) return -1;
-        used += n;
-    }
-    return used;
+int describeTest(char *dest, size_t capacity, unsigned index) {
+    if (index >= 4) return -1;
+    const Result &r = results[index];
+    if (r.state == Outcome::Unused) return 0;
+    const uint32_t scale = r.elapsed ? r.elapsed * 10 : 1;
+    const unsigned loop = r.loopUs > r.yieldUs ? (r.loopUs - r.yieldUs) / scale : 0;
+    return snprintf_P(dest, capacity,
+        PSTR("mode=%u state=%u station=%u ms=%u bytes=%u steady_Bps=%u wait_ms=%u "
+             "heap_min=%u block_min=%u dma=%u frames=%u errors=%u refills=%u empty=%u "
+             "checked=%u bad=%u loop_pct=%u pump_pct=%u yield_ms=%u rssi_min=%d\n"),
+        index + 1, unsigned(r.state), r.stationId, r.elapsed, r.bytes, r.steadyRate, r.wait,
+        r.heap, r.largest, r.dma, r.frames, r.errors, r.refills, r.empty, r.checked, r.broken,
+        std::min(100U, loop), std::min(100U, unsigned(r.pumpUs / scale)), r.yieldUs / 1000, int(r.weakest));
 }
 
 void audioSelect() {

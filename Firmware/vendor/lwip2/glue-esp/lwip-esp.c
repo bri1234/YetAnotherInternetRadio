@@ -202,7 +202,7 @@ void pbuf_info (const char* what, pbuf_layer layer, u16_t length, pbuf_type type
 
 #define PBUF_CUSTOM_TYPE_POOLED 0x42 // must not conflict with PBUF_* (pbuf types)
 #define RADIO_RX_COUNT 16
-#define RADIO_TX_COUNT 8
+#define RADIO_TX_COUNT 10
 
 struct pbuf_wrapper
 {

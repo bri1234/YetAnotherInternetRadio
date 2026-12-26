@@ -20,9 +20,11 @@ from pathlib import Path
 Import("env")
 out = Path(env.subst("$BUILD_DIR")) / "generated"
 out.mkdir(exist_ok=True, parents=True)
-page = gzip.compress(Path("web/index.html").read_bytes(), compresslevel=9, mtime=0)
 header = out / "page.h"
-data = "static const uint8_t page[] PROGMEM = {" + ",".join(map(str, page)) + "};\n"
+data = ""
+for name, filename in [("page", "index.html"), ("setupPage", "setup.html")]:
+    page = gzip.compress((Path("web") / filename).read_bytes(), compresslevel=9, mtime=0)
+    data += "static const uint8_t " + name + "[] PROGMEM = {" + ",".join(map(str, page)) + "};\n"
 if not header.exists() or header.read_text() != data:
     header.write_text(data)
 env.Append(CPPPATH=[str(out)])

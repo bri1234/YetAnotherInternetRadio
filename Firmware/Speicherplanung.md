@@ -8,28 +8,30 @@ Ziel ist ein vorhersehbarer RAM-Bedarf. Nach der Initialisierung soll der Anwend
 
 ## Aktuelle Speicheraufteilung
 
-Der Standardbuild nutzt das Profil `RADIO_AUDIO_ONLY=1`. Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den gespeicherten Sender über HTTP ab. D5 und D6 wechseln den Sender. D7 schaltet den Ton aus und wieder ein. Die Auswahl wird nach drei Sekunden gespeichert. Der mDNS-Responder von lwIP beantwortet IPv4-Anfragen für `radio.local`. OLED, Webserver, Einrichtungsportal, Testton beim Start und NTP sind in diesem Profil abgeschaltet. Für den Modus mit Bedienoberfläche ist weniger RAM für Audio verfügbar.
+Der Standardbuild nutzt das Profil `RADIO_AUDIO_ONLY=1`. Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den gespeicherten Sender über HTTP ab. D5 und D6 wechseln den Sender. D7 schaltet den Ton aus und wieder ein. Die Auswahl wird nach drei Sekunden gespeichert. Der mDNS-Responder von lwIP beantwortet IPv4-Anfragen für `radio.local`. Der Webserver und die WLAN-Einrichtung sind aktiv. Das OLED zeigt nur während der Einrichtung das temporäre Passwort an. Testton beim Start und NTP sind in diesem Profil abgeschaltet. Für den Modus mit Bedienoberfläche ist weniger RAM für Audio verfügbar.
 
 | Speicher | Audio-only | Mit Bedienoberfläche |
 |---|---:|---:|
-| MP3-Ring im DRAM | 17.408 B | 8.192 B |
+| MP3-Ring im DRAM | 16.384 B | 8.192 B |
 | TCP-Empfangs-FIFO | 4.380 B | 4.380 B |
 | I²S-Daten im DRAM | 6.144 B | 6.144 B |
 | WLAN-RX-Beschreibungen | 16 × 20 B | 16 × 20 B |
-| WLAN-TX-Wrapper | 8 × 24 B | 8 × 24 B |
+| WLAN-TX-Wrapper | 10 × 24 B | 10 × 24 B |
 | Decoder im freien IRAM | 20.480 B | 18.432 B |
 
-Der Build für NodeMCU mit 160 MHz belegt im Audio-Profil 75.664 von 81.920 Byte DRAM (92,4 %). Von 21.504 Byte freiem IRAM bleiben nach dem Decoder noch 1.024 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 56 Byte DRAM für die abweichende Verbindung und die Testadresse.
+Der Build für NodeMCU mit 160 MHz belegt im Audio-Profil 76.512 von 81.920 Byte DRAM (93,4 %). Von 20.984 Byte freiem IRAM bleiben nach dem Decoder noch 504 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 28 Byte DRAM für die abweichende Verbindung und die Testadresse.
 
-Bei 128 kbit/s werden 16.000 Byte pro Sekunde benötigt. Der MP3-Ring fasst im Audio-Profil 1.088 ms, der TCP-FIFO zusätzlich bis zu 273,75 ms. Die tatsächliche Reserve hängt vom Füllstand, der HTTP-Rahmung und den Framegrenzen ab. Für 48 kHz und 128 kbit/s benötigt libmad zum Start eines Frames mindestens 384 + 8 Byte. Bei einem blockierten Prozessor helfen nur die bereits dekodierten Samples im DMA.
+Bei 128 kbit/s werden 16.000 Byte pro Sekunde benötigt. Der MP3-Ring fasst im Audio-Profil 1.024 ms, der TCP-FIFO zusätzlich bis zu 273,75 ms. Die tatsächliche Reserve hängt vom Füllstand, der HTTP-Rahmung und den Framegrenzen ab. Für 48 kHz und 128 kbit/s benötigt libmad zum Start eines Frames mindestens 384 + 8 Byte. Bei einem blockierten Prozessor helfen nur die bereits dekodierten Samples im DMA.
 
 [Die lwIP-Konfiguration](lwip/lwipopts.h) wird mit dem lokalen lwIP 2.1.3 gebaut. Die [festen Pools](lwip/lwippools.h) für `mem_malloc()` enthalten 8 × 144, 3 × 480 und 3 × 1.568 Byte zuzüglich Verwaltung. Freie größere Blöcke können einspringen. Der ESP-Adapter bezieht `PBUF_RAM` daraus. `PBUF_POOL`, NAPT und PPP bleiben aus. Das Empfangsfenster von drei MSS passt vollständig in den FIFO. Außer der Reihenfolge eintreffende TCP-Daten sind auf ein Paket begrenzt, die IPv4-Reassemblierung auf zwei Fragmente.
 
 Für mDNS stehen ein zusätzlicher UDP-Kontrollblock und ein weiterer 144-Byte-Block zur Verfügung. Die fünf UDP-Kontrollblöcke reichen für vier gleichzeitig beobachtete Nutzer und eine Reserve. Die Antwortpakete und der Zustand des Responders stammen aus den festen lwIP-Pools.
 
-Der HTTP-Parser teilt sich 1.536 Byte mit der Decoder-Eingabe. libmad nutzt die noch unbeschriebenen 18 × 32 Subbandwerte des aktuellen Kanals und Granules zum Umsortieren kurzer Blöcke. Der rechte Synthesefilter liegt im Audio-Profil im IRAM. Der Linkercheck in [embed.py](embed.py) prüft den Platz für den jeweils gewählten Arbeitsbereich. Placement-new startet die Objektlebensdauer in bereits reserviertem Speicher.
+Der HTTP-Parser für den Audiostream teilt sich 1.536 Byte mit der Decoder-Eingabe. libmad nutzt die noch unbeschriebenen 18 × 32 Subbandwerte des aktuellen Kanals und Granules zum Umsortieren kurzer Blöcke. Der rechte Synthesefilter liegt im Audio-Profil im IRAM. Der Linkercheck in [embed.py](embed.py) prüft den Platz für den jeweils gewählten Arbeitsbereich. Placement-new startet die Objektlebensdauer in bereits reserviertem Speicher.
 
-Der Audiopfad nutzt feste Puffer, auch für die seriellen Diagnosezeilen. Die Ausgabe verwendet lineare Interpolation mit ganzzahligem Phasenakkumulator, um die Abweichung des I²S-Taktteilers auszugleichen. Bei 48 kHz ergeben 160 MHz / (32 × 104) etwa 48.076,9 Hz. Ohne Korrektur verliert der Puffer dadurch rechnerisch rund 26 Byte pro Sekunde. WLAN-SDK, DNS, Webserver und Einrichtungsportal können weiterhin Heap anfordern. Für diese Dienste bleibt eine Reserve.
+Der Audiopfad nutzt feste Puffer, auch für die seriellen Diagnosezeilen. Die Ausgabe verwendet lineare Interpolation mit ganzzahligem Phasenakkumulator, um die Abweichung des I²S-Taktteilers auszugleichen. Bei 48 kHz ergeben 160 MHz / (32 × 104) etwa 48.076,9 Hz. Ohne Korrektur verliert der Puffer dadurch rechnerisch rund 26 Byte pro Sekunde. Das WLAN-SDK kann weiterhin Heap anfordern, etwa bei der Netzwerksuche. Für diese Dienste bleibt eine Reserve.
+
+Der Webserver bedient über die lwIP-Raw-API jeweils eine Verbindung. Beide HTML-Seiten liegen als GZIP im Flash. Der Browser entpackt sie. Ein gemeinsamer Puffer von 451 statt 1.408 Byte dient für die Anfragezeile, Senderzeilen, HTTP-Antworten und abschnittsweise erzeugte Diagnoseberichte. Der Server wartet nach jedem Block auf die TCP-Bestätigung. WLAN-Einrichtung und Sender-Upload nutzen denselben Speicher, da sie sich zeitlich ausschließen.
 
 ## Speicherdiagnose über USB
 

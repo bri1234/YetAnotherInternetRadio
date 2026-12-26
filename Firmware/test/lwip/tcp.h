@@ -3,7 +3,9 @@
 // Host-only stand-in for the subset of lwIP used by StreamTcp.
 using ip_addr_t = MockAddress;
 using err_t = int;
-constexpr err_t ERR_OK = 0, ERR_MEM = -1;
+constexpr err_t ERR_OK = 0, ERR_MEM = -1, ERR_VAL = -6, ERR_ABRT = -13;
+inline ip_addr_t *ip_2_ip4(ip_addr_t *ip) { return ip; }
+inline void ip4_addr_set_u32(ip_addr_t *, uint32_t) {}
 constexpr int TCP_WRITE_FLAG_COPY = 1;
 constexpr size_t TCP_MSS = 1460;
 constexpr size_t TCP_WND = 3 * TCP_MSS;
@@ -34,10 +36,22 @@ struct tcp_pcb {
     err_t (*recv)(void *, tcp_pcb *, pbuf *, err_t);
     size_t outstanding;
     int flags;
+    err_t (*ack)(void *, tcp_pcb *, uint16_t);
+    err_t (*accept)(void *, tcp_pcb *, err_t);
+    uint16_t queued;
 };
 constexpr int TF_ACK_NOW = 2;
 inline void tcp_set_flags(tcp_pcb *p, int flags) { p->flags |= flags; }
-inline tcp_pcb mockPcb{};
+inline tcp_pcb mockPcb{}, httpListener{}, httpPeer{};
+inline bool webBlocked;
+inline int webMemFailures;
+inline void tcp_sent(tcp_pcb *p, decltype(p->ack) fn) { p->ack = fn; }
+inline err_t tcp_bind(tcp_pcb *, const ip_addr_t *, uint16_t port) {
+    return port == 80 ? ERR_OK : ERR_VAL;
+}
+inline tcp_pcb *tcp_listen(tcp_pcb *) { return &httpListener; }
+inline void tcp_accept(tcp_pcb *p, decltype(p->accept) fn) { p->accept = fn; }
+inline uint16_t tcp_sndbuf(tcp_pcb *) { return webBlocked ? 0 : TCP_MSS; }
 inline bool deferHandshake;
 inline tcp_pcb *tcp_new() {
     mockPcb = {};
@@ -50,7 +64,17 @@ inline err_t tcp_connect(tcp_pcb *p, const ip_addr_t *, uint16_t,
                          err_t (*fn)(void *, tcp_pcb *, err_t)) {
     return deferHandshake ? ERR_OK : fn(p->arg, p, ERR_OK);
 }
-inline err_t tcp_write(tcp_pcb *, const void *data, uint16_t n, int) {
+inline err_t tcp_write(tcp_pcb *p, const void *data, uint16_t n, int flags) {
+    if (p == &httpPeer) {
+        assert(!p->queued && flags == TCP_WRITE_FLAG_COPY);
+        if (webMemFailures) {
+            --webMemFailures;
+            return ERR_MEM;
+        }
+        web.output.append(static_cast<const char *>(data), n);
+        p->queued = n;
+        return ERR_OK;
+    }
     streamSocket.output.append(static_cast<const char *>(data), n);
     return ERR_OK;
 }
@@ -59,8 +83,12 @@ inline void tcp_recved(tcp_pcb *p, uint16_t n) {
     assert(n <= p->outstanding);
     p->outstanding -= n;
 }
-inline err_t tcp_close(tcp_pcb *p) { *p = {}; return ERR_OK; }
-inline void tcp_abort(tcp_pcb *p) { *p = {}; }
+inline err_t tcp_close(tcp_pcb *p) {
+    if (p == &httpPeer) web.live = false;
+    *p = {};
+    return ERR_OK;
+}
+inline void tcp_abort(tcp_pcb *p) { tcp_close(p); }
 
 inline void deliverStream() {
     auto &p = mockPcb;

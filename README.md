@@ -58,21 +58,21 @@ pio run -e nodemcuv2
 ```
 
 The default playback profile uses saved credentials and stations. Prev, Next,
-Play/Pause and mDNS name resolution for `radio.local` are active.
-For first-time setup, OLED, NTP, boot shortcuts and the web UI,
+Play/Pause, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
+For the playback display, NTP and the boot-time test tone,
 set the Arduino branch of [playback_mode.h](Firmware/src/playback_mode.h)
 to `RADIO_AUDIO_ONLY 0` and rebuild.
 
 Station data now occupies 56 KiB of raw flash. When upgrading from LittleFS,
-export the list before flashing and import it in the full UI, or use the
+export the list before flashing and import it in the web UI, or use the
 [offline migration tool](Firmware/README.md#initialize-and-recover-station-storage)
 to transfer the list, backup and preferences. Normal program uploads preserve
 the new data area.
 
-On first boot, connect to `Radio-Setup` using the password on the OLED.
+On first boot, connect to `Radio-Setup` using the temporary password on the OLED or serial TX (115200 baud).
 Hold Prev and Next together
 at power-on to reopen setup. Once connected, open [radio.local](http://radio.local/)
-or the displayed IP address to add direct MP3 stream URLs and select German
+or the IP address printed over serial to add direct MP3 stream URLs and select German
 or English.
 
 See the [firmware guide](Firmware/README.md) for USB upload instructions,

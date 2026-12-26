@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="de"><head><link rel="icon" href="data:,"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radio-Setup</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#112329;color:#f2faf8;font:1rem/1.5 system-ui,sans-serif}
+main{width:min(27rem,100%);margin:7vh auto;padding:1.6rem}h1{margin:.4rem 0 1.6rem;font-size:1.8rem}
+small{font-weight:700;letter-spacing:.15em;color:#83dfc6}label,button{display:block;margin-top:1.1rem}
+input,button,select{width:100%;padding:.75rem;border-radius:.5rem;border:1px solid #6c898b;background:#20383e;color:inherit;font:inherit}
+input,select{margin-top:.3rem}button{background:#83dfc6;color:#102624;font-weight:700;cursor:pointer}
+button:disabled{opacity:.55}p{color:#c4dfdf}
+</style></head>
+<body><main><small>RADIO-SETUP</small><h1>WLAN einrichten</h1>
+<form><label><span>Gefundene Netzwerke</span><select id="found"><option>…</option></select></label>
+<label><span>Netzwerkname (SSID)</span><input id="ssid" required maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<label><span>WLAN-Passwort</span><input id="pass" type="password" maxlength="64" autocomplete="new-password"></label>
+<button>Verbinden und speichern</button></form>
+<p role="status" id="msg"></p></main>
+<script>
+const $=id=>document.getElementById(id), form=document.querySelector('form'), button=form.querySelector('button');
+const en=navigator.language.toLowerCase().startsWith('en'), tr=(de,eng)=>en?eng:de;
+if(en){
+ document.documentElement.lang='en';
+ document.querySelector('h1').textContent='Set up Wi-Fi';
+ document.querySelectorAll('span').forEach((el,i)=>el.textContent=['Nearby networks','Network name (SSID)','Wi-Fi password'][i]);
+ button.textContent='Connect and save';
+}
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const say=text=>$('msg').textContent=text;
+async function scan(){
+ button.disabled=true;
+ try{
+  for(let i=0;i<15;i++){
+   const r=await fetch('/networks',{cache:'no-store'});
+   if(r.status===200){
+    $('found').replaceChildren(new Option(tr('Auswählen oder unten eingeben','Choose or enter below'),''));
+    for(const name of (await r.text()).split('\n')) if(name) $('found').add(new Option(name,name));
+    return;
+   }
+   await wait(800);
+  }
+ }catch(e){} finally{button.disabled=false}
+ say(tr('Netzwerknamen bitte eingeben.','Enter the network name manually.'));
+}
+$('found').onchange=()=>{$('ssid').value=$('found').value};
+form.onsubmit=async e=>{
+ e.preventDefault();
+ const name=$('ssid').value, key=$('pass').value;
+ if(new Blob([name]).size>32 || (key.length && (new Blob([key]).size<8 ||
+    (new Blob([key]).size>63 && !/^[0-9a-f]{64}$/i.test(key))))){
+  return say(tr('Netzwerkname oder Passwort hat eine ungültige Länge.','Check network name and password length.'));
+ }
+ button.disabled=true;
+ say(tr('Verbindung wird geprüft …','Checking connection…'));
+ try{
+  const r=await fetch('/wifi',{method:'POST',headers:{'X-Radio':'1'},body:name+'\n'+key});
+  $('pass').value='';
+  if(r.status!==202)throw Error();
+  for(let i=0;i<30;i++){
+   await wait(1000);
+   let response;
+   try{response=await fetch('/status',{cache:'no-store'})}catch(e){continue}
+   if(response.status===204){
+    form.hidden=true;
+    return say(tr('Gespeichert. Im Heimnetz http://radio.local/ öffnen.','Saved. Open http://radio.local/ on your home network.'));
+   }
+   if(response.status===409)break;
+  }
+ }catch(e){}
+ say(tr('Verbindung prüfen und ggf. erneut versuchen.','Check the connection and try again if necessary.'));
+ button.disabled=false;
+};
+scan();
+</script></body></html>

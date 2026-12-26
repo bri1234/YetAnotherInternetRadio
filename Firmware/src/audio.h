@@ -34,8 +34,8 @@ extern Playback playback;
 extern bool muted;
 extern char title[161];
 extern uint32_t underruns;
-// Full UI also needs space for the OLED, web clients and configuration.
-constexpr size_t StreamBufferBytes = RADIO_AUDIO_ONLY ? 17408 : 8192;
+// The full UI reserves additional RAM for the OLED and synthesis filter.
+constexpr size_t StreamBufferBytes = RADIO_AUDIO_ONLY ? 16384 : 8192;
 extern size_t lowWater;
 struct AudioStats {
     uint32_t retries, decodeErrors, dnsMs, connectMs;
@@ -51,7 +51,7 @@ struct AudioMeasurements {
     uint32_t wifiMaxUs, displayMaxUs, webMaxUs, tcpMaxUs;
 };
 extern AudioMeasurements measurements;
-int describeStream(char *dest, size_t capacity);
+int describeStream(char *dest, size_t capacity, unsigned part);
 /// Stop the current stream so the next audio pass opens the selected station.
 void audioSelect();
 
@@ -78,5 +78,5 @@ inline bool channelTestActive() {
 enum class StreamTest : uint8_t { Off, Network, Standard, Small, Yield };
 StreamTest activeStreamTest();
 bool startStreamTest(StreamTest mode);
-int describeTests(char *dest, size_t capacity);
+int describeTest(char *dest, size_t capacity, unsigned index);
 void recordLoopTime(uint32_t duration);
