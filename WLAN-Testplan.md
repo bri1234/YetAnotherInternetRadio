@@ -12,7 +12,6 @@ Die gespeicherte Senderliste bleibt unverändert.
 1. Im Ordner `Firmware` arbeiten. In `src/playback_mode.h` direkt nach
    `#pragma once` für den Test die Notebook-Adresse einsetzen, zum Beispiel
    `#define RADIO_TEST_URL "http://192.168.1.10:18426/test.mp3"`.
-   `RADIO_AUDIO_ONLY` muss für Arduino auf 1 stehen.
 2. Für den normalen Verbindungsaufbau den Server auf dem Notebook mit
    `python test/stream_server.py 192.168.1.10 --interval 6 --pause 1`
    starten. Anschließend `pio run -e nodemcuv2 -t upload` ausführen.

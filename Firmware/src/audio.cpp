@@ -262,15 +262,9 @@ struct Workspace {
     mad_fixed_t subbands[2][36][32];
     mad_fixed_t overlap[2][32][18];
     mad_fixed_t spectral[576 * 2];
-#if RADIO_AUDIO_ONLY
     mad_filter right;
-#endif
 };
-#if !RADIO_AUDIO_ONLY
-// The full UI links more interrupt code into IRAM.
-mad_filter rightFilter;
-#endif
-static_assert(sizeof(Workspace) == (RADIO_AUDIO_ONLY ? 20480 : 18432), "Unexpected decoder word size");
+static_assert(sizeof(Workspace) == 20480, "Unexpected decoder word size");
 
 /// MP3 frame and synthesis state retained across audio passes.
 /// Direct libmad calls let the decoder wait for buffered data when the stream stalls.
@@ -319,11 +313,7 @@ struct Decoder {
         frame.sbsample = work->subbands;
         frame.overlap = work->overlap;
         frame.xr_raw = work->spectral;
-#if RADIO_AUDIO_ONLY
         synth.right = &work->right;
-#else
-        synth.right = &rightFilter;
-#endif
 #ifdef ARDUINO
         // Export the configured workspace size to the ELF post-link check.
         asm volatile(".global radio_iram_bytes\n.set radio_iram_bytes, %0" :: "i"(sizeof(Workspace)));

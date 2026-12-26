@@ -15,6 +15,8 @@
 #define snprintf_P snprintf
 #define memcpy_P memcpy
 #define strncpy_P strncpy
+#define strcpy_P strcpy
+inline void radioReport(const char *, ...) {}
 #define strncmp_P strncmp
 #define strcasecmp_P strcasecmp
 #define strncasecmp_P strncasecmp
@@ -39,7 +41,10 @@ inline const uint8_t page[] = {42}, setupPage[] = {43};
 
 struct MockAddress {};
 constexpr int WIFI_NONE_SLEEP = 0;
+constexpr int WL_CONNECTED = 3;
 struct FakeWifi {
+    int status() { return WL_CONNECTED; }
+    std::array<uint8_t, 4> localIP() { return {192, 168, 1, 2}; }
     int getSleepMode() { return WIFI_NONE_SLEEP; }
     int RSSI() { return -55; }
 };
@@ -130,7 +135,7 @@ inline int mad_frame_decode(mad_frame *f, mad_stream *s) {
 inline void mad_synth_frame_onens(mad_synth *s, mad_frame *, unsigned) {
     s->pcm.length = 1;
 }
-alignas(8) inline uint8_t MMU_SEC_HEAP[18432];
+alignas(8) inline uint8_t MMU_SEC_HEAP[20480];
 #define MMU_SEC_HEAP_SIZE sizeof(MMU_SEC_HEAP)
 inline uint32_t radioDmaWords;
 inline volatile uint32_t radioDmaEmpty;

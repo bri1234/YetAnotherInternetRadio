@@ -11,55 +11,69 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
-#include "playback_mode.h"
-#if !RADIO_AUDIO_ONLY
-#include <U8g2lib.h>
-#include <Wire.h>
 #include <ESP8266WiFi.h>
 #include "display.h"
+#include "ssd1315.h"
 #include "audio.h"
 #include "network.h"
+#include "stations.h"
+#include "memory_monitor.h"
+
+#define TR(de, en) (english ? F(en) : F(de))
 
 namespace {
-U8G2_SSD1315_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, D1, D2);
-bool present;
-uint32_t shownAt, refreshAt, previous;
-bool address;
-uint8_t tile = 64;
+bool present, address;
+uint32_t shownAt, refreshAt;
+uint8_t cells[4][21]; // Character codes only, pixels live in the panel.
+uint8_t dirty[8];     // Seven groups of three characters per page.
 
-/// Draw up to 21 characters without splitting a UTF-8 sequence.
-void drawLine(uint8_t baseline, const char *text, unsigned limit = 21) {
-    char visible[21 * 4 + 1];
-    size_t bytes = 0;
-    for (unsigned count = 0; count < limit && text[bytes]; ++count) {
-        ++bytes;
-        while ((uint8_t(text[bytes]) & 0xc0) == 0x80) {
-            ++bytes;
-        }
-        if (bytes >= sizeof(visible)) {
-            return;
+// Consume one UTF-8 character. Unsupported glyphs occupy one cell.
+uint8_t nextGlyph(const char *&s) {
+    const uint8_t c = *s++;
+    if (c >= ' ' && c <= '~') return c;
+    if (c == 0xc3 && (uint8_t(*s) & 0xc0) == 0x80) {
+        switch (uint8_t(*s++)) {
+        case 0x84: return 127; // Ä
+        case 0x96: return 128; // Ö
+        case 0x9c: return 129; // Ü
+        case 0xa4: return 130; // ä
+        case 0xb6: return 131; // ö
+        case 0xbc: return 132; // ü
+        case 0x9f: return 133; // ß
         }
     }
-    memcpy(visible, text, bytes);
-    visible[bytes] = 0;
-    oled.drawUTF8(1, baseline, visible);
+    while ((uint8_t(*s) & 0xc0) == 0x80) ++s;
+    return '?';
 }
 
-void drawSignal(int level) {
-    const char signal[] = {'W', char('0' + level), 0};
-    oled.drawUTF8(115, 12, signal);
-}
-
-/// Compose the four display rows in the OLED framebuffer.
-void lines(const char *a, const char *b, const char *c, const char *d, int level = -1) {
-    oled.clearBuffer();
-    drawLine(12, a, level < 0 ? 21 : 19);
-    if (level >= 0) {
-        drawSignal(level);
+void line(unsigned row, const char *text, const char *end = nullptr, int level = -1) {
+    for (unsigned x = 0; x < 21; ++x) {
+        uint8_t c = ' ';
+        if (level >= 0 && x >= 19) c = x == 19 ? 'W' : '0' + level;
+        else if (text && text != end && *text) c = nextGlyph(text);
+        if (cells[row][x] == c) continue;
+        cells[row][x] = c;
+        dirty[row * 2] |= 1U << (x / 3);
+        dirty[row * 2 + 1] |= 1U << (x / 3);
     }
-    drawLine(29, b);
-    drawLine(45, c);
-    drawLine(60, d);
+}
+
+// Retry a failed transfer on the next pass. A missing panel must not stall audio.
+bool flushOne() {
+    static uint8_t failures;
+    for (unsigned page = 0; page < 8; ++page) {
+        if (!dirty[page]) continue;
+        const unsigned group = __builtin_ctz(dirty[page]);
+        if (ssd1315::write(page, group, &cells[page / 2][group * 3])) {
+            dirty[page] &= ~(1U << group);
+            failures = 0;
+        } else if (++failures >= 3) {
+            present = false;
+            radioReport(PSTR("oled write failed\n"));
+        }
+        return true;
+    }
+    return false;
 }
 
 /// Choose the localized status label for storage, Wi-Fi or playback.
@@ -108,109 +122,75 @@ const __FlashStringHelper *label() {
     }
 }
 
-/// Rebuild the framebuffer when the address or playback screen changes.
-void redraw() {
-    if (address && millis() - shownAt >= 4500) {
-        address = false;
-    }
-    const bool showIP = !channelTestActive() && WiFi.status() == WL_CONNECTED &&
-                        (address || !stationCount);
-    char status[48], ip[18];
-    IPAddress local = WiFi.localIP();
-    snprintf_P(ip, sizeof(ip), PSTR("%u.%u.%u.%u"), local[0], local[1], local[2], local[3]);
+void redraw(uint32_t now) {
+    if (now - shownAt >= 4500) address = false;
+    const bool online = networkReady();
+    const bool showIP = !channelTestActive() && online && (address || !stationCount);
+    char status[48];
     const auto *state = showIP && stationCount ? TR("Verbunden", "Connected") : label();
-    int prefix = 0;
-    if (!showIP && stationNumber) {
-        prefix =
-            snprintf_P(status, sizeof(status), PSTR("%02u/%02u "), stationNumber, stationCount);
-    }
+    unsigned prefix = 0;
+    if (!showIP && stationNumber)
+        prefix = snprintf_P(status, sizeof(status), PSTR("%02u/%02u "), stationNumber, stationCount);
     strncpy_P(status + prefix, reinterpret_cast<PGM_P>(state), sizeof(status) - prefix - 1);
     status[sizeof(status) - 1] = 0;
     static uint32_t sampled;
     static int level = -1;
-    if (level < 0 || millis() - sampled >= 1000) {
-        level = wifiLevel(WiFi.status() == WL_CONNECTED, WiFi.RSSI());
-        sampled = millis();
+    if (!online || level < 0 || now - sampled >= 1000) {
+        level = online ? wifiLevel(true, WiFi.RSSI()) : 0;
+        sampled = online ? now : now - 1000;
     }
-    static int displayed = -1;
-    uint32_t hash = showIP;
-    for (const char *s : {status, station.name, title, ip}) {
-        while (*s) {
-            hash = hash * 33U + uint8_t(*s++);
-        }
-    }
-    if (hash == previous) {
-        if (displayed != level) {
-            // Only the two top-right tiles in each of the first two rows changed.
-            oled.setDrawColor(0);
-            oled.drawBox(115, 0, 13, 16);
-            oled.setDrawColor(1);
-            drawSignal(level);
-            oled.updateDisplayArea(14, 0, 2, 2);
-            displayed = level;
-        }
-        return;
-    }
-    displayed = level;
-    previous = hash;
+    line(0, status, nullptr, level);
     if (showIP) {
-        lines(status, "radio.local", ip, "", level);
+        const auto ip = WiFi.localIP();
+        char buffer[16];
+        strcpy_P(buffer, PSTR("radio.local"));
+        line(1, buffer);
+        snprintf_P(buffer, sizeof(buffer), PSTR("%u.%u.%u.%u"), ip[0], ip[1], ip[2], ip[3]);
+        line(2, buffer);
+        line(3, nullptr);
     } else {
-        char artist[sizeof(title)];
-        strlcpy(artist, title, sizeof(artist));
-        char *song = strstr(artist, " - ");
-        if (song) {
-            *song = 0;
-            song += 3;
-        }
-        lines(status, station.name, artist, song ? song : "", level);
+        const char *split = strstr(title, " - ");
+        line(1, station.name);
+        line(2, title, split);
+        line(3, split ? split + 3 : nullptr);
     }
-    tile = 0;
 }
 } // namespace
 
 void displayBegin() {
-    Wire.begin(D2, D1);
-    Wire.setClock(200000);
-    for (uint8_t addr : {0x3c, 0x3d}) {
-        Wire.beginTransmission(addr);
-        if (Wire.endTransmission() != 0) {
-            continue;
-        }
-        oled.setI2CAddress(addr << 1);
-        oled.setBusClock(200000);
-        oled.begin();
-        oled.setFont(u8g2_font_6x12_tf);
-        present = true;
-        break;
-    }
+    const uint8_t panel = ssd1315::begin();
+    present = panel != 0;
+    memset(cells, ' ', sizeof(cells));
+    radioReport(PSTR("oled addr=0x%02x\n"), panel);
 }
 
-void displayMessage(const String &a, const String &b, const String &c, const String &d) {
-    if (!present) {
-        return;
+void displaySetup(const char *code) {
+    if (!present) return;
+    if (code) {
+        char buffer[22];
+        strcpy_P(buffer, reinterpret_cast<PGM_P>(TR("WLAN einrichten", "Wi-Fi setup")));
+        line(0, buffer);
+        strcpy_P(buffer, PSTR("Radio-Setup"));
+        line(1, buffer);
+        line(2, code);
+        strcpy_P(buffer, PSTR("http://192.168.4.1"));
+        line(3, buffer);
+    } else {
+        for (unsigned row = 0; row < 4; ++row) line(row, nullptr);
     }
-    lines(a.c_str(), b.c_str(), c.c_str(), d.c_str());
-    oled.sendBuffer(); // Only during setup, before audio starts.
+    // The setup portal runs before audio. Erase the key before leaving it.
+    while (present && flushOne()) yield();
 }
 
 void displayAddress() {
     shownAt = millis();
     address = true;
-    previous = 0;
 }
 
 void displayLoop() {
-    if (!present) {
-        return;
-    }
-    if (tile < 64) {
-        oled.updateDisplayArea(2 * (tile % 8), tile / 8, 2, 1);
-        ++tile;
-    } else if (millis() - refreshAt >= 150) {
-        refreshAt = millis();
-        redraw();
-    }
+    if (!present || flushOne()) return;
+    const uint32_t now = millis();
+    if (now - refreshAt < 150) return;
+    refreshAt = now;
+    redraw(now);
 }
-
-#endif

@@ -34,8 +34,7 @@ extern Playback playback;
 extern bool muted;
 extern char title[161];
 extern uint32_t underruns;
-// The full UI reserves additional RAM for the OLED and synthesis filter.
-constexpr size_t StreamBufferBytes = RADIO_AUDIO_ONLY ? 16384 : 8192;
+constexpr size_t StreamBufferBytes = 16384;
 #if RADIO_SCHEDULER_TEST
 extern size_t lowWater;
 #endif

@@ -11,7 +11,6 @@
 // WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
-#include "playback_mode.h"
 #include <ESP8266WiFi.h>
 #include <lwip/apps/mdns.h>
 #include "memory_monitor.h"
@@ -97,9 +96,7 @@ void wifiLoop() {
         if (current.isSet()) {
             WiFi.setSleepMode(WIFI_NONE_SLEEP);
             radioReport(PSTR("wifi ip=%u.%u.%u.%u\n"), current[0], current[1], current[2], current[3]);
-#if !RADIO_AUDIO_ONLY
             displayAddress();
-#endif
             // Start asynchronous SNTP in UTC after DHCP, also on reconnect.
             configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
         }

@@ -10,7 +10,7 @@ amplifier, which drives the speakers.
 - **ESP8266 NodeMCU** — Wi-Fi, stream decoding and user controls
 - **MP1584 buck converter** — converts the radio's internal 9 V DC supply to 5 V
 - **0.96-inch SSD1315 OLED** — four-pin display for station and playback information.
-  The NodeMCU communicates with the OLED over I²C at 200 kHz.
+  The NodeMCU communicates with the OLED over software I²C on D1 (SCL) and D2 (SDA).
 - **PCM5102A I²S DAC module** — stereo line-level audio for the AUX input
 - **Three existing buttons** — Prev, Next and Play/Pause
 
@@ -60,9 +60,9 @@ pio run -e nodemcuv2
 The default playback profile uses saved credentials and stations. Prev, Next,
 Play/Pause, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
 The clock synchronizes automatically via NTP after Wi-Fi connects.
-For the playback display,
-set the Arduino branch of [playback_mode.h](Firmware/src/playback_mode.h)
-to `RADIO_AUDIO_ONLY 0` and rebuild.
+The OLED shows the setup key during provisioning and playback information
+during regular use. The [SSD1315 driver](Firmware/src/ssd1315.cpp) writes
+changed text directly to display RAM.
 
 Station data now occupies 56 KiB of raw flash. When upgrading from LittleFS,
 export the list before flashing and import it in the web UI, or use the

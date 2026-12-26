@@ -13,19 +13,14 @@
 
 #pragma once
 
-#include <Arduino.h>
-#include "stations.h"
-
-/// Select the German or English flash-resident label.
-#define TR(de, en) (english ? F(en) : F(de))
-/// Probe both OLED addresses and initialize the display at 200 kHz.
+/// Probe both SSD1315 addresses and clear the panel before playback.
 void displayBegin();
 
-/// Show up to four lines immediately during startup and Wi-Fi setup.
-void displayMessage(const String &a, const String &b = "", const String &c = "",
-                    const String &d = "");
+/// Show the temporary AP key during setup. Pass nullptr to erase it.
+void displaySetup(const char *code);
+
 /// Show the hostname and IP address for 4.5 seconds.
 void displayAddress();
 
-/// Refresh the screen in small transfers so audio can run between them.
+/// Send at most one small OLED update per audio loop.
 void displayLoop();

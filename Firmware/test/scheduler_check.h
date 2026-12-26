@@ -68,11 +68,8 @@ void reportScheduler() {
     }
     do {
         index = (index + 1) % 8;
-#if RADIO_AUDIO_ONLY
-        if (index == unsigned(Task::Display)) continue;
 #ifdef RADIO_TEST_URL
         if (index == unsigned(Task::Buttons) || index == unsigned(Task::Stations)) continue;
-#endif
 #endif
         break;
     } while (true);

@@ -2,15 +2,10 @@
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
 #include <lwip/udp.h>
-#include "playback_mode.h"
 #include "setup_portal.h"
 #include "webserver.h"
 #include "memory_monitor.h"
-#if RADIO_AUDIO_ONLY
-#include <U8x8lib.h>
-#else
 #include "display.h"
-#endif
 
 namespace {
 WifiSetup *portal;
@@ -71,26 +66,7 @@ void dns(void *, udp_pcb *pcb, pbuf *p, const ip_addr_t *from, uint16_t port) {
 
 // The display password is for the temporary AP only. Never log the home key.
 void showSetup(const char *code) {
-#if RADIO_AUDIO_ONLY
-    U8X8_SSD1315_128X64_NONAME_SW_I2C panel(D1, D2);
-    for (uint8_t addr : {0x3c, 0x3d}) {
-        panel.setI2CAddress(addr << 1);
-        panel.begin();
-        panel.clearDisplay();
-        if (!code) {
-            panel.setPowerSave(1);
-            continue;
-        }
-        panel.setFont(u8x8_font_chroma48medium8_r);
-        panel.drawString(0, 0, "Radio-Setup");
-        panel.drawString(0, 2, code);
-        panel.drawString(0, 5, "192.168.4.1");
-    }
-#else
-    if (code) displayMessage(TR("WLAN einrichten", "Wi-Fi setup"), F("Radio-Setup"), code,
-                             F("http://192.168.4.1"));
-    else displayMessage("");
-#endif
+    displaySetup(code);
     if (code) radioReport(PSTR("Radio-Setup AP key=%s http://192.168.4.1/\n"), code);
 }
 } // namespace

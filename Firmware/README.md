@@ -5,7 +5,7 @@ a single station list that you manage in a browser. Three buttons and the
 radio's original analog volume knob handle everyday use.
 
 The firmware builds successfully and has passed the PC simulations.
-The [hardware tests](#hardware-tests) are still pending.
+See [hardware tests](#hardware-tests) for the full verification checklist.
 
 ## Language and tools
 
@@ -22,25 +22,23 @@ avoid complex class hierarchies and write short comments in English.
 | Wi-Fi | `ESP8266WiFi` with DHCP, a built-in setup portal and lwIP mDNS for `radio.local` |
 | Audio stream | MP3 via [ESP8266Audio](https://github.com/earlephilhower/ESP8266Audio) 2.4.3 over HTTP using the lwIP2 TCP Raw API |
 | Audio output | `AudioOutputI2S` for the external PCM5102A DAC |
-| OLED | SSD1315 over I²C using U8g2 2.36.18 and `Wire` at 200 kHz, address 0x3C or 0x3D |
+| OLED | SSD1315 over software I²C on D1 (SCL) and D2 (SDA), address 0x3C or 0x3D |
 | Station list | Up to 50 station names and stream URLs in two CRC-protected flash slots |
 | Web interface | One lwIP raw TCP server for station management and Wi-Fi setup, with both pages stored as gzip in flash |
 
-## Playback profile
+## Playback
 
-The checked-in [playback_mode.h](src/playback_mode.h) selects the
-`RADIO_AUDIO_ONLY 1` playback profile. It uses saved Wi-Fi credentials,
+The firmware uses saved Wi-Fi credentials,
 plays the stored station and enables Prev (D5), Next (D6) and mute (D7).
 The selected station is saved after three seconds. The lwIP mDNS responder
-resolves `radio.local` over IPv4 and advertises the HTTP service. Both profiles
-include the web interface, first-time Wi-Fi setup and automatic time
+resolves `radio.local` over IPv4 and advertises the HTTP service. The firmware
+includes the web interface, first-time Wi-Fi setup and automatic time
 synchronization. Once Wi-Fi has an IP address, the SNTP client requests UTC
 from `pool.ntp.org` or `time.cloudflare.com` without blocking playback.
 The `unix_s` field in `/diagnose` reports Unix time in seconds and stays
 at zero until the first synchronization.
 
-For the playback display, set
-`RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild. The temporary
+The OLED works during setup and playback. The temporary
 `RADIO_TEST_URL` playback test ignores button presses and leaves preferences alone.
 See [Speicherplanung.md](Speicherplanung.md) for measurements and test details.
 
@@ -73,7 +71,7 @@ Rebuild to update both image headers and the embedded CRC. A USB reset
 does not exercise the power supply ramp of a cold start.
 
 For the optional read stress test add `-DRADIO_FLASH_TEST` to `build_flags`
-in the audio-only profile. Upload the image, start a raw serial capture at
+in the project configuration. Upload the image, start a raw serial capture at
 115200 baud and reset the board. Save a separate log for each boot.
 The [test](test/flash_check.h) checks the mapped firmware at boot and
 continues in 256-byte chunks during playback. It reports the flash clock
@@ -126,7 +124,7 @@ uses its usual retry delay.
 | 6 KiB + Wi-Fi | Playback with a 6 KiB I²S buffer and one extra SDK yield after each audio pump |
 
 Both I²S sizes are fixed for the trials. The MP3 input buffer stays at
-8 KiB for HTTP in the full UI profile. Compare the rate after the first five
+16 KiB for HTTP. Compare the rate after the first five
 seconds (`steady_Bps`) to reduce the effect of an initial burst. A 128 kbit/s
 station needs about 16,000 B/s. Heap, largest block and RSSI minima are
 sampled every 250 ms. Loop and audio percentages estimate wall time spent
@@ -154,7 +152,7 @@ empty list is valid. Two 4 KiB sectors at 0x21C000 and 0x21D000 hold
 16-byte preference records with a generation, URL hash, language and CRC32.
 The previous sector stays intact while the next one is erased.
 
-Before upgrading from LittleFS, export the list and import it in the full UI
+Before upgrading from LittleFS, export the list and import it in the web interface
 after flashing. Alternatively, use [migrate_stations.py](migrate_stations.py)
 on the computer with the previous 4m2m layout and a blank destination range.
 Keep the partition dump private. It can include stream URLs with credentials.
@@ -196,8 +194,7 @@ without success and the radio retries the original network. The setup
 routes are available only on the temporary access point.
 
 On your home network, open [radio.local](http://radio.local/) or use the
-IP address printed over serial. The full UI also displays the address on
-the OLED. No login is required. If the router goes offline,
+IP address printed over serial. The OLED shows the address for 4.5 seconds after connecting. No login is required. If the router goes offline,
 the radio keeps the saved credentials and retries the connection without
 opening the setup portal.
 
@@ -237,6 +234,13 @@ the inputs every 10 ms and accepts a change after 30 ms of stable input.
 Each press triggers one action. Release the startup buttons before using
 the playback controls.
 
+The [SSD1315 driver](src/ssd1315.cpp) probes both addresses at startup.
+The serial log reports the detected address or 0x00 if no panel responds.
+The display holds the pixel data. The ESP keeps 84 character codes and
+eight bytes of change flags. Each 6 × 16 cell uses a vertically doubled
+[flash glyph](src/oled_font.h). Printable ASCII, German umlauts and ß
+are supported. Other characters appear as question marks.
+
 The OLED shows the station number, station name and playback status.
 The upper right shows Wi-Fi strength once per second. W0 means disconnected,
 invalid RSSI or at most −95 dBm. W1 covers −94 through −86 dBm, then
@@ -257,16 +261,17 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | [webserver.cpp](src/webserver.cpp), [index.html](web/index.html) | HTTP requests and browser interface |
 | [embed.py](embed.py) | Compress the web interface, exclude the duplicate decoder and check available IRAM |
 
-## Cooperative scheduler with the full UI
+## Cooperative scheduler
 
-`main.cpp` calls `audioLoop()` before each of the following tasks in order.
+Each iteration samples the buttons, checks Wi-Fi, runs the audio pump,
+services HTTP, checks pending station saves and updates the display.
 The time budgets are targets to verify during playback. The cooperative
 scheduler cannot interrupt a running task. Flash access can temporarily delay the controls.
 
 | Task | Target per call | Work |
 |---|---:|---|
 | `buttonsLoop()` | 0.1 ms | Sample and debounce the buttons every 10 ms |
-| `displayLoop()` | 2 ms | Send 16 data bytes per call when the display changes |
+| `displayLoop()` | 2 ms | Send up to 18 pixel bytes per call when text changes |
 | `webserverLoop()` | 2 ms | Read up to 192 bytes or send up to 384 bytes |
 | `wifiLoop()` | 0.1 ms | Service mDNS and check the connection once per second |
 | `stationsLoop()` | 2 ms | Save the selection three seconds after the last station change |
@@ -299,8 +304,7 @@ the theoretical playback times for full buffers are as follows.
 
 | Buffer | Size | Playback time |
 |---|---:|---:|
-| MP3 over HTTP, audio only | 16 KiB | 1,024 ms |
-| MP3 over HTTP, full UI | 8 KiB | 512 ms |
+| MP3 over HTTP | 16 KiB | 1,024 ms |
 | TCP FIFO, before HTTP parsing | 4,380 bytes | up to 273.8 ms |
 | Decoded PCM | 6 KiB | 34.8 ms |
 
@@ -339,24 +343,22 @@ Three arrays of 32-bit values used by libmad occupy spare
 PlatformIO compiles the [local libmad sources](src/libmad) from ESP8266Audio
 2.4.3. The public header uses [frame.h](src/libmad/frame.h) for the same
 pointer layout as the C decoder. The radio attaches all three arrays before
-initialization. In the audio-only profile the right synthesis filter also
+initialization. The right synthesis filter also
 lives in IRAM. `embed.py` skips the dependency's duplicate libmad C files
-and verifies the required IRAM after linking (20,480 bytes for audio only,
-18,432 bytes for the full UI).
+and verifies the required IRAM after linking (20,480 bytes).
 
 The MP3 decoder, HTTP transport state and MP3 ring storage are static.
 The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
 PlatformIO's static RAM figure includes the ring and DMA storage.
-The Wi-Fi SDK can still allocate RAM at runtime. Both playback profiles
-report audio, network and memory statistics over TX and keep the timing
+The Wi-Fi SDK can still allocate RAM at runtime. The firmware
+reports audio, network and memory statistics over TX and keeps the timing
 fields in `/diagnose`.
 
 ## Scheduler test build
 
 Set `RADIO_SCHEDULER_TEST` to `1` in [playback_mode.h](src/playback_mode.h)
 or add `-DRADIO_SCHEDULER_TEST=1` to `build_flags` in [platformio.ini](platformio.ini).
-Build and upload as usual. The switch works with either OLED setting and
-can be combined with the flash or TCP tests. It defaults to `0`.
+Build and upload as usual. The switch can be combined with the flash or TCP tests. It defaults to `0`.
 
 The [scheduler test](test/scheduler_check.h) measures the interval between
 audio calls and counts task budget overruns. Every five seconds it sends
@@ -383,13 +385,13 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-An earlier build before the Raw API and static DMA changes used 49,380 of 81,920 bytes of static RAM
-and 653,615 of 1,044,464 bytes of program space. The decoder uses 18,432
-of the 19,600 bytes of spare IRAM.
+The SSD1315 build uses 76,200 of 81,920 bytes of static RAM and 428,391 of
+1,044,464 bytes of program space. The decoder uses 20,480 of the 21,504
+bytes of spare IRAM.
 
 Run `./test/run.sh` from `Firmware` on Linux with g++ and the address and
-undefined behavior sanitizers. The tests compile the actual button, station, web
-and audio modules. Simulated NOR flash, sockets, a simulated clock, synthetic
+undefined behavior sanitizers. The tests compile the actual button, station, web, display
+and audio modules. A simulated panel records character updates. Simulated NOR flash, sockets, a simulated clock, synthetic
 decoder output and simulated I²S exercise recovery logic. The tests cover
 flash I/O failures, journal rotation, backup fallback, interrupted replacement, corrupt readback,
 maximum list size, slow requests, redirects, TCP timeouts, timer rollover

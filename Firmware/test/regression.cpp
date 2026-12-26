@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "audio.h"
+#include "display.h"
+#include "ssd1315.h"
 #include "stream.h"
 #include "stream_tcp.h"
 #include "sample_clock.h"
@@ -326,7 +328,7 @@ void audioTests() {
     audioLoop();
     assert(streamSocket.output.find("GET /other ") != string::npos);
     streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
-    for (int i = 0; i < 30; i++)
+    for (int i = 0; i < 52; i++)
         streamSocket.input += "\xff\xfb\x94" + string(381, 'A');
     for (int i = 0; i < 30; i++)
         audioLoop();
@@ -337,13 +339,13 @@ void audioTests() {
     assert(web.output.find("unix_s=") != string::npos);
     assert(web.output.find("rate_hz=44100") != string::npos);
     assert(web.output.find("dma_low=1 after_decode=1 max_decode_us=11000") != string::npos);
-    assert(web.output.find("capacity=8192 ") != string::npos);
+    assert(web.output.find("capacity=16384 ") != string::npos);
     assert(web.output.find("pre_checked=0 ") == string::npos);
     assert(web.output.find("pre_bad=0 ") != string::npos);
     assert(web.output.find("ring_changes=0") != string::npos);
     assert(web.output.find("wifi_max_us=") != string::npos);
     assert(web.output.find("dma_bytes=6144 ") != string::npos);
-    for (int i = 0; i < 35; i++)
+    for (int i = 0; i < 65; i++)
         audioLoop();
     assert(playback == Playback::Buffering);
     for (int i = 0; i < 10; i++) {
@@ -354,9 +356,9 @@ void audioTests() {
     assert(playback == Playback::Retry && string(audioStats.lastError) == "frames");
     connectRadio();
     streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
-    for (int i = 0; i < 32; ++i)
+    for (int i = 0; i < 54; ++i)
         streamSocket.input += (i == 1 ? "BAD" : "\xff\xfb\x94") + string(381, 'A');
-    for (int i = 0; i < 12; ++i) audioLoop();
+    for (int i = 0; i < 20; ++i) audioLoop();
     request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
     assert(web.output.find("pre_bad=1 pre_last=384") != string::npos);
     audioSelect();
@@ -430,11 +432,11 @@ void rawStreamTests() {
         connectRadio();
         const auto initial = measurements.frames;
         streamSocket.input = "HTTP/1.1 200 OK\r\n\r\n";
-        for (int i = 0; i < 32; ++i) streamSocket.input += frame;
+        for (int i = 0; i < 54; ++i) streamSocket.input += frame;
         streamSocket.input += frame.substr(0, guard);
-        for (int i = 0; i < 64; ++i) audioLoop();
+        for (int i = 0; i < 100; ++i) audioLoop();
         assert(playback == Playback::Buffering);
-        assert(measurements.frames - initial == (guard == 8 ? 32U : 31U));
+        assert(measurements.frames - initial == (guard == 8 ? 54U : 53U));
     }
 
     connectRadio();
@@ -637,6 +639,56 @@ void streamTests() {
     audioSelect();
 }
 
+namespace ssd1315 {
+unsigned writes;
+uint8_t screen[8][21];
+uint8_t begin() {
+    memset(screen, ' ', sizeof(screen));
+    return 0x3c;
+}
+bool write(uint8_t page, uint8_t group, const uint8_t *cells) {
+    assert(page < 8 && group < 7);
+    memcpy(screen[page] + group * 3, cells, 3);
+    ++writes;
+    return true;
+}
+}
+
+void displayTests() {
+    using namespace ssd1315;
+    displayBegin();
+    displaySetup("A2B3C4D5E6F7");
+    assert(!memcmp(screen[4], "A2B3C4D5E6F7", 12));
+    displaySetup(nullptr);
+    for (auto &row : screen) for (auto c : row) assert(c == ' ');
+    auto refresh = [] {
+        now += 150;
+        for (unsigned i = 0; i < 57; ++i) {
+            unsigned before = writes;
+            displayLoop();
+            assert(writes - before <= 1);
+        }
+        for (unsigned i = 0; i < 8; i += 2) assert(!memcmp(screen[i], screen[i + 1], 21));
+    };
+    displayAddress();
+    refresh();
+    assert(!memcmp(screen[2], "radio.local", 11));
+    assert(!memcmp(screen[4], "192.168.1.2", 11));
+    now += 4500;
+    stationCount = stationNumber = 1;
+    strcpy(station.name, "Rádio äöüß");
+    strcpy(title, "Band - Song");
+    refresh();
+    assert(!memcmp(screen[2], "R?dio ", 6) && screen[2][6] == 130 && screen[2][9] == 133);
+    assert(!memcmp(screen[4], "Band ", 5) && !memcmp(screen[6], "Song ", 5));
+    const auto previous = writes;
+    refresh();
+    assert(writes == previous);
+    strcpy(title, "Band - Son");
+    refresh();
+    assert(screen[6][3] == ' ' && writes == previous + 2);
+}
+
 void startupTests() {
     for (pressed = 0; pressed < 8; ++pressed) {
         const StartMode expected = pressed == 3 ? StartMode::Portal : StartMode::Normal;
@@ -670,5 +722,6 @@ int main(int argc, char **argv) {
     rawStreamTests();
     localTest();
     streamTests();
+    displayTests();
     puts("Storage, HTTP and playback recovery tests passed.");
 }

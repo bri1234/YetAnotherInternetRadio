@@ -51,15 +51,6 @@ inline void runTask() {
     }
 }
 
-#if !RADIO_AUDIO_ONLY
-// The full UI services audio before every background task.
-template<Task task, void (*run)()>
-void step() {
-    runTask<Task::Audio, audioLoop>();
-    runTask<task, run>();
-}
-#endif
-
 void measureLoop(uint32_t begin) {
     static uint32_t window = begin, active;
     // Includes interrupts and blocking calls inside loop(), excludes time
@@ -75,7 +66,6 @@ void measureLoop(uint32_t begin) {
 }
 } // namespace
 
-#if RADIO_AUDIO_ONLY
 #ifdef RADIO_FLASH_TEST
 #include "../test/flash_check.h"
 #endif
@@ -94,31 +84,13 @@ void setup() {
     stationNumber = 1;
     muted = true;
 #endif
-    radioReport(PSTR("audio only storage=%u station=%u\n"), storageOK, stationNumber);
-    networkBegin(mode);
-}
-
-#else
-/// Initialize serial diagnostics, buttons, station storage, OLED and Wi-Fi.
-void setup() {
-    Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);
-    Serial.println(ESP.getResetReason());
-    Serial.println(ESP.getResetInfo());
-    const StartMode mode = buttonsBegin();
+    radioReport(PSTR("radio storage=%u station=%u\n"), storageOK, stationNumber);
     displayBegin();
-    stationsBegin();
-    if (!storageOK) {
-        displayMessage(F("Storage error"), F("Flash-Fehler"));
-        delay(4000);
-    }
     networkBegin(mode);
 }
-
-#endif
 
 void loop() {
     const uint32_t begin = micros();
-#if RADIO_AUDIO_ONLY
 #ifndef RADIO_TEST_URL
     runTask<Task::Buttons, buttonsLoop>();
 #endif
@@ -128,19 +100,13 @@ void loop() {
 #ifndef RADIO_TEST_URL
     runTask<Task::Stations, stationsLoop>(); // Never persist the temporary test stream.
 #endif
-#else
-    step<Task::Buttons, buttonsLoop>();
-    step<Task::Display, displayLoop>();
-    step<Task::Web, webserverLoop>();
-    step<Task::Wifi, wifiLoop>();
-    step<Task::Stations, stationsLoop>();
-#endif
+    runTask<Task::Display, displayLoop>();
 #if RADIO_SCHEDULER_TEST
     reportScheduler();
 #endif
     reportPlayback();
     monitorMemory();
-#if RADIO_AUDIO_ONLY && defined(RADIO_FLASH_TEST)
+#ifdef RADIO_FLASH_TEST
     flashTestStep();
 #endif
     measureLoop(begin);
