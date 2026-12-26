@@ -76,6 +76,8 @@ Der letzte Bericht verzeichnete 446 endgültig gescheiterte lwIP-Speicheranforde
 
 ## Aktueller Empfangspfad
 
+Die Senderauflösung verwendet direkt `dns_gethostbyname()` von lwIP. Zieladresse und Anfragenummer liegen im statischen Speicher. IP-Adressen und Cachetreffer verarbeitet die Firmware sofort. Bei einer offenen Anfrage bleibt die Hauptschleife aktiv. Nach 2,5 Sekunden greift die bisherige Fehlerbehandlung. Eine verspätete Antwort kann keine spätere Anfrage überschreiben.
+
 [StreamTcp](src/stream_tcp.h) kopiert jedes eingehende Paket in den festen TCP-FIFO und gibt den lwIP-Puffer sofort frei. Bei bis zu einem MSS im FIFO fordert der Empfänger sofort eine Bestätigung an. Für größere Datenmengen bündelt lwIP die ACKs. Falls nach dem Leeren des FIFO 250 ms lang keine Daten mehr ankommen, wiederholt die Firmware die aktuelle Bestätigung einmalig. Dabei gibt sie keinen zusätzlichen Platz frei. Erst beim Lesen aus dem FIFO wird das Fenster mit `tcp_recved()` wieder geöffnet. Die Audioschleife befüllt den MP3-Ring und wartet beim Start bis zu 500 ms auf weitere 2.920 Byte im FIFO. Der Empfang läuft auch bei vollem MP3-Ring bis zur Fenstergrenze weiter.
 
 Der [TX-Treiber](src/radio_i2s.cpp) reserviert 16 Blöcke zu je 96 Stereopaaren. Im kleinen Vergleichsmodus sind 64 Paare je Block aktiv. `dma_bytes` beschreibt die aktive Kapazität. Die normale DMA-Kapazität reicht bei 48 kHz für maximal 32 ms. Das Diagnosefeld `dma` zählt leere DMA-Interrupts. Mehrere tausend Interrupts können zu einer einzigen Unterbrechung gehören.
@@ -94,7 +96,6 @@ Die MP3-Synthesetabelle `D` wird mit dem Code aus `synth.c` im Flash platziert. 
 
 - Die 80-MHz-DIO-Einstellung im Dauerbetrieb und bei Kaltstarts an der endgültigen Stromversorgung prüfen. Der [Lesetest](README.md#verify-flash-timing-on-a-particular-module) ist optional.
 - Heap-Aufrufe beim Start, beim Verbindungsaufbau und während der Wiedergabe getrennt zählen. Reserve für das WLAN-SDK messen.
-- DNS mit festem Zustand über lwIP abwickeln. Verspätete Antworten nach einem Timeout berücksichtigen.
 - Abschließend einen Langzeittest mit 128 kbit/s durchführen und Heap, Poolfehler, Nachfüllzyklen und DMA-Unterläufe vergleichen.
 
 **TODO HTTPS** – TLS mit begrenztem Speicherbedarf sowie Zertifikats- und Hostnamenprüfung integrieren. Bis dahin bleiben HTTPS-Einträge gespeichert. Die Wiedergabe stoppt bei HTTPS einschließlich Weiterleitungen mit `https_todo` und wartet auf eine neue Senderauswahl.

@@ -38,17 +38,10 @@ inline void yield() {}
 inline const uint8_t page[] = {42}, setupPage[] = {43};
 
 struct MockAddress {};
-struct IPAddress {
-    MockAddress addr;
-    operator const MockAddress *() const { return &addr; }
-};
 constexpr int WIFI_NONE_SLEEP = 0;
 struct FakeWifi {
     int getSleepMode() { return WIFI_NONE_SLEEP; }
     int RSSI() { return -55; }
-    bool hostByName(const char *, IPAddress &, int) {
-        return true;
-    }
 };
 inline FakeWifi WiFi;
 struct FakeESP {

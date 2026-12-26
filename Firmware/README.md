@@ -261,7 +261,7 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 
 `main.cpp` calls `audioLoop()` before each of the following tasks in order.
 The time budgets are targets to verify during playback. The cooperative
-scheduler cannot interrupt a running task. DNS lookups and flash access can temporarily delay the controls.
+scheduler cannot interrupt a running task. Flash access can temporarily delay the controls.
 
 | Task | Target per call | Work |
 |---|---:|---|
@@ -283,12 +283,13 @@ A 300 ms pause after selection lets you skip across stations.
 The HTTP response header has a 10 s deadline and a 16 KiB limit. The first
 frame must decode within 15 s after the headers. Further frames have a 10 s
 deadline even during refills. Socket inactivity has a separate 9 s limit.
-DNS and TCP setup run in separate passes. The TCP handshake runs
-asynchronously with a 2.5 s deadline. The receive callback copies payload into a
+DNS resolution and the TCP handshake run asynchronously with separate
+2.5 s deadlines. The radio calls lwIP directly and ignores late replies
+from previous DNS requests. The receive callback copies payload into a
 4,380-byte FIFO and immediately releases the packet. Only reads from this
 FIFO return window credit through `tcp_recved()`. Playback starts with a full
-MP3 ring and up to 500 ms of additional waiting for two MSS in the FIFO. The web editor continues
-to use the Arduino server and client classes. The web editor limits request
+MP3 ring and up to 500 ms of additional waiting for two MSS in the FIFO.
+The web editor also uses raw lwIP and limits request
 headers to 4 KiB and 3 s, with 15 s for the entire exchange.
 
 ## Memory and diagnostics

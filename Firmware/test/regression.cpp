@@ -6,6 +6,7 @@
 #include "network.h"
 #include "recovery.h"
 #include <lwip/tcp.h>
+#include <lwip/dns.h>
 #include "stations.h"
 #include "webserver.h"
 #include <cmath>
@@ -260,6 +261,35 @@ void connectRadio() {
     audioLoop();
     assert(streamSocket.output.find("Icy-MetaData") == string::npos);
     assert(streamSocket.output.find("GET /radio HTTP/1.0\r\nHost: a:8000\r\n") == 0);
+}
+
+void dnsTests() {
+    deferDns = true;
+    streamSocket = {};
+    audioSelect();
+    now += 300;
+    audioLoop();
+    const auto oldRequest = dnsArg;
+    now += 2499;
+    audioLoop();
+    assert(playback == Playback::Connecting && dnsArg == oldRequest);
+    ++now;
+    audioLoop();
+    assert(playback == Playback::Retry && audioStats.dnsMs == 2500);
+
+    audioSelect();
+    now += 300;
+    audioLoop();
+    ip_addr_t ip{};
+    dnsCallback("a", &ip, oldRequest);
+    audioLoop();
+    assert(streamSocket.output.empty() && playback == Playback::Connecting);
+    now += 12;
+    dnsCallback("a", &ip, dnsArg);
+    audioLoop();
+    assert(!streamSocket.output.empty() && audioStats.dnsMs == 12);
+    audioSelect();
+    deferDns = false;
 }
 
 void audioTests() {
@@ -634,6 +664,7 @@ int main(int argc, char **argv) {
     startupTests();
     receptionTests();
     storageTests();
+    dnsTests();
     channelTests();
     audioTests();
     rawStreamTests();

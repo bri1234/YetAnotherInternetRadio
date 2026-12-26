@@ -12,6 +12,7 @@
 // or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
 #include <ESP8266WiFi.h>
+#include <lwip/dns.h>
 #include "stream_tcp.h"
 #include <AudioOutputI2S.h>
 #include <core_esp8266_i2s.h>
@@ -50,14 +51,16 @@ Mp3Ring ring;
 StreamBody body;
 AudioOutputI2S output;
 StreamTcp transport;
-enum class Stage { Resolve, Open, Handshake, Response };
+enum class Stage { Resolve, Resolving, DnsFailed, Open, Handshake, Response };
 Stage stage = Stage::Resolve;
 uint32_t activity, retryAt, selectedAt;
 StreamProgress progress;
 RetryDelay backoff;
 size_t headerBytes;
 bool outputOn;
-IPAddress address;
+ip_addr_t address;
+uintptr_t dnsRequest;
+constexpr uint32_t DnsTimeoutMs = 2500;
 uint8_t redirects;
 uint32_t localStart, localFrames, localErrors, localEmpty;
 uint32_t testFrames, testErrors, testEmpty, testBytes;
@@ -505,7 +508,27 @@ void httpsUnavailable() {
 #endif
 }
 
+// lwIP may finish an old lookup after a station change or timeout. The
+// callback argument is an opaque request number, never a pointer to storage.
+void dnsFound(const char *, const ip_addr_t *result, void *request) {
+    if (stage != Stage::Resolving || reinterpret_cast<uintptr_t>(request) != dnsRequest) return;
+    audioStats.dnsMs = millis() - activity;
+    if (!result || audioStats.dnsMs >= DnsTimeoutMs) {
+        stage = Stage::DnsFailed;
+        return;
+    }
+    address = *result;
+    stage = Stage::Open;
+}
+
 void connectSource() {
+    if (stage == Stage::Resolving) {
+        const uint32_t elapsed = millis() - activity;
+        if (elapsed < DnsTimeoutMs) return;
+        audioStats.dnsMs = elapsed;
+        stage = Stage::DnsFailed;
+    }
+    if (stage == Stage::DnsFailed) return retry(Playback::Retry, F("dns"));
     auto &headers = scratch.headers;
     auto &target = headers.target;
     if (!target[0]) strcpy(target, station.url);
@@ -531,17 +554,21 @@ void connectSource() {
         return retry();
     }
     if (stage == Stage::Resolve) {
-        const uint32_t start = millis();
-        const bool resolved = WiFi.hostByName(host, address, 2500);
-        audioStats.dnsMs = millis() - start;
-        if (!resolved) return retry(Playback::Retry, F("dns"));
+        activity = millis();
+        stage = Stage::Resolving;
+        const err_t status = dns_gethostbyname(host, &address, dnsFound,
+                                              reinterpret_cast<void *>(++dnsRequest));
+        if (status == ERR_INPROGRESS) return;
+        audioStats.dnsMs = millis() - activity;
+        if (status != ERR_OK) return retry(Playback::Retry, F("dns"));
+        // Literal IPv4 addresses and cached replies complete immediately.
         stage = Stage::Open;
         return;
     }
     if (stage == Stage::Open) {
         if (!prepareDecoder(false)) return retry(Playback::Memory);
         stage = Stage::Handshake;
-        const err_t status = transport.open(static_cast<const ip_addr_t *>(address), uint16_t(port));
+        const err_t status = transport.open(&address, uint16_t(port));
         if (status != ERR_OK) return tcpFailure(status);
     }
     audioStats.connectMs = transport.connectMs();
