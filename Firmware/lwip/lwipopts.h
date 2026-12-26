@@ -23,10 +23,11 @@
 
 // The ESP8266 adapter receives into PBUF_RAM, not PBUF_POOL.
 #define PBUF_POOL_SIZE 0
-// One mDNS responder, one client slot on the station netif and one extra UDP PCB.
+// One mDNS responder and one client slot on the station netif.
 #define LWIP_MDNS_RESPONDER 1
 #define LWIP_NUM_NETIF_CLIENT_DATA 1
-#define MEMP_NUM_UDP_PCB 5
+// Four existing UDP users plus SNTP and one spare slot.
+#define MEMP_NUM_UDP_PCB 6
 // The FIFO absorbs three segments. While the sender waits for a one-MSS
 // window update it can still have two segments in flight.
 #define TCP_WND (3 * TCP_MSS)

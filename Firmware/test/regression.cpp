@@ -304,6 +304,7 @@ void audioTests() {
     dmaLow = false;
     audioLoop();
     request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("unix_s=") != string::npos);
     assert(web.output.find("rate_hz=44100") != string::npos);
     assert(web.output.find("dma_low=1 after_decode=1 max_decode_us=11000") != string::npos);
     assert(web.output.find("capacity=8192 ") != string::npos);
@@ -608,8 +609,7 @@ void streamTests() {
 
 void startupTests() {
     for (pressed = 0; pressed < 8; ++pressed) {
-        StartMode expected = pressed == 3 ? StartMode::Portal :
-                             pressed == 2 ? StartMode::TestTone : StartMode::Normal;
+        const StartMode expected = pressed == 3 ? StartMode::Portal : StartMode::Normal;
         assert(buttonsBegin() == expected);
     }
     pressed = 0;

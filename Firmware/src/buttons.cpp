@@ -32,9 +32,6 @@ StartMode buttonsBegin() {
     if (keys == 3) {
         return StartMode::Portal;
     }
-    if (keys == 2) {
-        return StartMode::TestTone;
-    }
     return StartMode::Normal;
 }
 

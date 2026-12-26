@@ -59,7 +59,8 @@ pio run -e nodemcuv2
 
 The default playback profile uses saved credentials and stations. Prev, Next,
 Play/Pause, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
-For the playback display, NTP and the boot-time test tone,
+The clock synchronizes automatically via NTP after Wi-Fi connects.
+For the playback display,
 set the Arduino branch of [playback_mode.h](Firmware/src/playback_mode.h)
 to `RADIO_AUDIO_ONLY 0` and rebuild.
 

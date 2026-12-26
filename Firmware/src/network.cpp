@@ -99,8 +99,9 @@ void wifiLoop() {
             radioReport(PSTR("wifi ip=%u.%u.%u.%u\n"), current[0], current[1], current[2], current[3]);
 #if !RADIO_AUDIO_ONLY
             displayAddress();
-            configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
 #endif
+            // Start asynchronous SNTP in UTC after DHCP, also on reconnect.
+            configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
         }
     }
     if (!current.isSet()) {

@@ -40,7 +40,9 @@ char title[161];
 uint32_t underruns;
 AudioStats audioStats{};
 AudioMeasurements measurements{};
+#if RADIO_SCHEDULER_TEST
 size_t lowWater = StreamBufferBytes;
+#endif
 
 namespace {
 uint8_t ringStorage[StreamBufferBytes];
@@ -813,7 +815,7 @@ void audioSelect() {
     backoff.reset();
 }
 
-bool testToneBegin() {
+static bool beginTestOutput() {
     beginOutput();
     if (outputOn) {
         output.SetRate(48000);
@@ -826,7 +828,7 @@ bool startChannelTest(Playback channel) {
         audioSelect();
         scratch.input[0] = 0;
         // Eight independent frames fit in the smaller compressed buffer.
-        if (!prepareDecoder(true) || !testToneBegin()) {
+        if (!prepareDecoder(true) || !beginTestOutput()) {
             return false;
         }
         counters = {};
@@ -843,31 +845,12 @@ bool startChannelTest(Playback channel) {
         return false;
     }
     audioSelect();
-    if (!testToneBegin()) {
+    if (!beginTestOutput()) {
         return false;
     }
     channelSample = 0;
     playback = channel;
     return true;
-}
-
-void testToneLoop() {
-    if (!outputOn) {
-        return;
-    }
-    static unsigned phase;
-    static bool silent;
-    for (unsigned i = 0; i < 128; ++i) {
-        if (phase == 0) {
-            silent = muted; // Switch at a zero crossing.
-        }
-        int16_t sample = silent ? 0 : sineSample(phase * 2);
-        int16_t pair[2] = {sample, sample};
-        if (!output.ConsumeSample(pair)) {
-            return;
-        }
-        phase = (phase + 1) % 48;
-    }
 }
 
 static void pumpAudio() {
@@ -892,7 +875,9 @@ static void pumpAudio() {
         }
     }
     counters.minimum = std::min(counters.minimum, uint32_t(ring.size()));
+#if RADIO_SCHEDULER_TEST
     lowWater = std::min(lowWater, ring.size());
+#endif
 }
 
 void audioLoop() {

@@ -33,9 +33,13 @@ The checked-in [playback_mode.h](src/playback_mode.h) selects the
 plays the stored station and enables Prev (D5), Next (D6) and mute (D7).
 The selected station is saved after three seconds. The lwIP mDNS responder
 resolves `radio.local` over IPv4 and advertises the HTTP service. Both profiles
-include the web interface and first-time Wi-Fi setup.
+include the web interface, first-time Wi-Fi setup and automatic time
+synchronization. Once Wi-Fi has an IP address, the SNTP client requests UTC
+from `pool.ntp.org` or `time.cloudflare.com` without blocking playback.
+The `unix_s` field in `/diagnose` reports Unix time in seconds and stays
+at zero until the first synchronization.
 
-For the playback display, NTP and the boot-time test tone, set
+For the playback display, set
 `RADIO_AUDIO_ONLY` to 0 in the Arduino branch and rebuild. The temporary
 `RADIO_TEST_URL` playback test ignores button presses and leaves preferences alone.
 See [Speicherplanung.md](Speicherplanung.md) for measurements and test details.
@@ -96,13 +100,7 @@ The other channel stays silent. The test plays even when the station is muted.
 After 2.6 seconds, or when you press **Play/Pause** to end the test early,
 the radio reconnects to the selected station with its previous mute setting.
 
-For a continuous tone without Wi-Fi, hold **Next (D6)** alone during power-up
-or reset and release it when the OLED shows **I2S Test**. The radio sends a
-continuous 1 kHz sine wave at −20 dBFS to both channels at 48 kHz. Press
-**Play/Pause** to mute or unmute it. Reset with all buttons released to
-return to radio playback.
-
-Both tests feed the radio's I²S output directly. If the tone sounds distorted, check the
+Both channel tests feed the radio's I²S output directly. If the tone sounds distorted, check the
 [DAC wiring and solder bridges](../README.md#wiring) and the amplifier input.
 
 **Test MP3** plays a local 1 kHz stereo tone for eight seconds through the
@@ -348,8 +346,21 @@ and verifies the required IRAM after linking (20,480 bytes for audio only,
 The MP3 decoder, HTTP transport state and MP3 ring storage are static.
 The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
 PlatformIO's static RAM figure includes the ring and DMA storage.
-The Wi-Fi SDK can still allocate RAM at runtime. The firmware sends a diagnostic
-line over TX every five seconds.
+The Wi-Fi SDK can still allocate RAM at runtime. Both playback profiles
+report audio, network and memory statistics over TX and keep the timing
+fields in `/diagnose`.
+
+## Scheduler test build
+
+Set `RADIO_SCHEDULER_TEST` to `1` in [playback_mode.h](src/playback_mode.h)
+or add `-DRADIO_SCHEDULER_TEST=1` to `build_flags` in [platformio.ini](platformio.ini).
+Build and upload as usual. The switch works with either OLED setting and
+can be combined with the flash or TCP tests. It defaults to `0`.
+
+The [scheduler test](test/scheduler_check.h) measures the interval between
+audio calls and counts task budget overruns. Every five seconds it sends
+one extra serial line at 115200 baud. For example, `task3=2480/2` means
+the longest web server call took 2,480 µs and two calls exceeded 2 ms.
 
 | Field | Meaning |
 |---|---|
@@ -364,9 +375,10 @@ line over TX every five seconds.
 | `errors`, `last` | Decoder failures plus sync skips, and last stream failure reason |
 | `dns`, `connect` | Most recent DNS and connection durations in ms |
 
-Boot logs include the reset reason. Memory sampling runs every five
-seconds alongside the timing reports. The output cycles through audio (0), buttons (1), OLED (2), web server (3),
-Wi-Fi (4) and storage (5), followed by memory and connection statistics. Audio has no separate time budget.
+The output cycles through audio (0), buttons (1), OLED (2), web server (3),
+Wi-Fi (4) and storage (5), followed by memory and connection statistics.
+Inactive tasks are skipped. Audio has no separate time budget. Disable
+the switch and rebuild for normal playback.
 
 ## Build and simulation results
 

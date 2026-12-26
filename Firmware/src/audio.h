@@ -36,7 +36,9 @@ extern char title[161];
 extern uint32_t underruns;
 // The full UI reserves additional RAM for the OLED and synthesis filter.
 constexpr size_t StreamBufferBytes = RADIO_AUDIO_ONLY ? 16384 : 8192;
+#if RADIO_SCHEDULER_TEST
 extern size_t lowWater;
+#endif
 struct AudioStats {
     uint32_t retries, decodeErrors, dnsMs, connectMs;
     const __FlashStringHelper *lastError;
@@ -60,12 +62,6 @@ void audioLoop();
 
 /// Emit alternating network and decoder statistics without waiting for the UART.
 void reportPlayback();
-
-/// Start the standalone I²S output test at the MDR JUMP sample rate.
-bool testToneBegin();
-
-/// Feed the sine wave to the same stereo output used by the decoder.
-void testToneLoop();
 
 /// Play direct channel tones or a local MP3 through the normal decoder.
 bool startChannelTest(Playback channel);

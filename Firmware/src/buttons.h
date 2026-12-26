@@ -16,8 +16,7 @@
 /// Startup mode selected by the buttons at power-on.
 enum class StartMode {
     Normal,
-    Portal,
-    TestTone
+    Portal
 };
 
 /// Enable the button pull-ups and read the startup key combination.

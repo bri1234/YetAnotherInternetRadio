@@ -13,6 +13,7 @@
 
 #include <Arduino.h>
 #include <new>
+#include <time.h>
 #include "http_tcp.h"
 #include "audio.h"
 #include "stations.h"
@@ -283,12 +284,15 @@ int nextReport() {
     if (!offset) {
         ++offset;
         const auto &m = measurements;
+        const time_t now = time(nullptr);
+        // The clock starts near the Unix epoch until the first SNTP reply.
+        const unsigned unixSeconds = now >= 1577836800 ? unsigned(now) : 0;
         return snprintf_P(line, sizeof(line),
-            PSTR("uptime_ms=%u rate_hz=%u frames=%u pcm_pairs=%u\n"
+            PSTR("uptime_ms=%u unix_s=%u rate_hz=%u frames=%u pcm_pairs=%u\n"
                  "mp3_refills=%u retries=%u sync_skips=%u mad_errors=%u last_mad=0x%x\n"
                  "dma_low=%u after_decode=%u max_decode_us=%u max_pcm_gap_us=%u\n"
                  "delta=%u swapped_delta=%u\n"),
-            millis(), m.rate, m.frames, m.pairs, underruns, audioStats.retries,
+            millis(), unixSeconds, m.rate, m.frames, m.pairs, underruns, audioStats.retries,
             m.syncSkips, audioStats.decodeErrors - m.syncSkips, m.lastMadError,
             m.dmaLow, m.dmaAfterDecode, m.maxDecodeUs, m.maxBlockGapUs,
             m.delta, m.swappedDelta);
