@@ -58,6 +58,9 @@ with sync_playwright() as playwright:
     page = browser.new_page(viewport={"width": 360, "height": 780})
     page.route("**/*", respond)
     page.goto("http://radio.local/")
+    assert page.locator("main > section, main > details").evaluate_all(
+        "nodes => nodes.map(n => n.id || n.className)"
+    ) == ["list", "eq", "display", "buttons", "audio-test", "trials"]
     page.click("#eq summary")
     page.click("#display summary")
     expect(page.locator("#titles")).not_to_be_checked()
@@ -74,12 +77,15 @@ with sync_playwright() as playwright:
     bass = page.locator("#bands input").first
     expect(bass).to_be_disabled()
     page.check("#eqOn")
-    with page.expect_response("**/eq/1/24/12/12"):
+    with page.expect_response("**/eq/1/18/12/12"):
         bass.press("End")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.reload()
     page.click("#eq summary")
-    expect(bass).to_have_value("12")
+    expect(bass).to_have_value("6")
+    with page.expect_response("**/eq/1/06/12/12"):
+        bass.press("Home")
+    expect(bass).to_have_value("-6")
     with page.expect_response("**/eq/1/12/12/12"):
         page.click("#eqReset")
     with page.expect_response("**/eq/0/12/12/12"):

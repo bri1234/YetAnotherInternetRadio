@@ -263,22 +263,23 @@ void storageTests() {
     assert(web.output.find("X-Radio-Buttons: 0321\r\n") != string::npos);
     assert(web.output.find("X-Radio-EQ: 0,0,0,0\r\n") != string::npos);
     const string eq = "POST /eq/";
-    request(eq + "1/24/12/00 HTTP/1.1\r\n\r\n", 403);
-    request(eq + "1/25/12/00" + headers, 400);
-    request(eq + "1/00/12" + headers, 400);
-    request(eq + "1/24/12/00" + headers, 204);
+    request(eq + "1/18/12/06 HTTP/1.1\r\n\r\n", 403);
+    request(eq + "1/19/12/06" + headers, 400);
+    request(eq + "1/18/12/05" + headers, 400);
+    request(eq + "1/06/12" + headers, 400);
+    request(eq + "1/18/12/06" + headers, 204);
     assert(subbandFilter.active);
     int32_t samples[32];
     for (auto &x : samples) x = -32768;
     subbandFilter.apply(samples);
     for (int i = 0; i < 32; ++i)
-        assert(samples[i] == (i == 0 ? -32768 : i < 6 ? -8231 : -2068));
+        assert(samples[i] == (i == 0 ? -32768 : i < 6 ? -16423 : -8231));
     now += 3001;
     stationsLoop();
     stationsBegin();
     request(get, 200);
-    assert(web.output.find("X-Radio-EQ: 1,12,0,-12\r\n") != string::npos);
-    request(eq + "0/24/12/00" + headers, 204);
+    assert(web.output.find("X-Radio-EQ: 1,6,0,-6\r\n") != string::npos);
+    request(eq + "0/18/12/06" + headers, 204);
     assert(!subbandFilter.active);
     request(eq + "1/12/12/12" + headers, 204);
     assert(!subbandFilter.active);
@@ -530,9 +531,12 @@ void fifoTests() {
 }
 
 void gainTests() {
-    for (int level = -12; level <= 12; ++level) {
+    Equalizer legacy{true, {12, 3, -9}}, loaded{};
+    assert(loaded.unpack(legacy.pack()));
+    assert(loaded.enabled && loaded.db[0] == 6 && loaded.db[1] == 3 && loaded.db[2] == -6);
+    for (int level = -6; level <= 6; ++level) {
         SubbandFilter eq;
-        eq.configure({true, {int8_t(level), 0, -12}});
+        eq.configure({true, {int8_t(level), 0, -6}});
         int32_t x[32], original[32];
         for (int i = 0; i < 32; ++i) {
             const int32_t edge[] = {INT32_MIN, INT32_MAX, -32769, -1, 0, 32767, 32768};

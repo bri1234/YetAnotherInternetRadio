@@ -346,53 +346,6 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       </div>
     </header>
     <main>
-      <section class="audio-test" aria-labelledby="testHeading">
-        <div>
-          <h2 id="testHeading" data-t="test"></h2>
-          <p id="testStatus" role="status" data-t="testHint"></p>
-        </div>
-        <div class="channels">
-          <button id="left" data-t="testLeft" disabled></button>
-          <button id="mp3" data-t="testMp3" disabled></button>
-          <button id="right" data-t="testRight" disabled></button>
-        </div>
-      </section>
-      <details id="display">
-        <summary data-t="display"></summary>
-        <label><input id="titles" type="checkbox" disabled /> <span data-t="titles"></span></label>
-        <p data-t="titlesHint"></p>
-        <div id="titlesStatus" role="status"></div>
-      </details>
-      <details id="eq">
-        <summary>Equalizer</summary>
-        <label><input id="eqOn" type="checkbox" disabled /> <span data-t="eqOn"></span></label>
-        <div id="bands"></div>
-        <p data-t="eqHint"></p>
-        <button id="eqReset" data-t="eqReset" disabled></button>
-        <div id="eqError" role="alert"></div>
-      </details>
-      <details id="trials">
-        <summary data-t="trials"></summary>
-        <p data-t="trialHint"></p>
-        <div class="channels">
-          <button data-mode="1" data-t="mode1" disabled></button>
-          <button data-mode="2" data-t="mode2" disabled></button>
-          <button data-mode="3" data-t="mode3" disabled></button>
-          <button data-mode="4" data-t="mode4" disabled></button>
-        </div>
-        <div id="trialError" role="alert"></div>
-        <div id="results" aria-live="polite"></div>
-      </details>
-      <details id="buttons">
-        <summary data-t="buttons"></summary>
-        <div id="pins"></div>
-        <p data-t="buttonHint"></p>
-        <div class="channels">
-          <button id="resetButtons" data-t="defaults" disabled></button>
-          <button id="saveButtons" class="primary" data-t="save" disabled></button>
-        </div>
-        <div id="buttonStatus" role="status"></div>
-      </details>
       <div class="heading">
         <div>
           <h1 data-t="list"></h1>
@@ -410,6 +363,53 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         <p role="status" id="status"></p>
         <button id="save" class="primary" data-t="save" disabled></button>
       </footer>
+      <details id="eq">
+        <summary>Equalizer</summary>
+        <label><input id="eqOn" type="checkbox" disabled /> <span data-t="eqOn"></span></label>
+        <div id="bands"></div>
+        <p data-t="eqHint"></p>
+        <button id="eqReset" data-t="eqReset" disabled></button>
+        <div id="eqError" role="alert"></div>
+      </details>
+      <details id="display">
+        <summary data-t="display"></summary>
+        <label><input id="titles" type="checkbox" disabled /> <span data-t="titles"></span></label>
+        <p data-t="titlesHint"></p>
+        <div id="titlesStatus" role="status"></div>
+      </details>
+      <details id="buttons">
+        <summary data-t="buttons"></summary>
+        <div id="pins"></div>
+        <p data-t="buttonHint"></p>
+        <div class="channels">
+          <button id="resetButtons" data-t="defaults" disabled></button>
+          <button id="saveButtons" class="primary" data-t="save" disabled></button>
+        </div>
+        <div id="buttonStatus" role="status"></div>
+      </details>
+      <section class="audio-test" aria-labelledby="testHeading">
+        <div>
+          <h2 id="testHeading" data-t="test"></h2>
+          <p id="testStatus" role="status" data-t="testHint"></p>
+        </div>
+        <div class="channels">
+          <button id="left" data-t="testLeft" disabled></button>
+          <button id="mp3" data-t="testMp3" disabled></button>
+          <button id="right" data-t="testRight" disabled></button>
+        </div>
+      </section>
+      <details id="trials">
+        <summary data-t="trials"></summary>
+        <p data-t="trialHint"></p>
+        <div class="channels">
+          <button data-mode="1" data-t="mode1" disabled></button>
+          <button data-mode="2" data-t="mode2" disabled></button>
+          <button data-mode="3" data-t="mode3" disabled></button>
+          <button data-mode="4" data-t="mode4" disabled></button>
+        </div>
+        <div id="trialError" role="alert"></div>
+        <div id="results" aria-live="polite"></div>
+      </details>
     </main>
     <dialog id="editor">
       <form id="form">
@@ -445,7 +445,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           eqOn: "Equalizer aktiv",
           bass: "Tiefen", middle: "Mitten", treble: "Höhen",
           eqReset: "Zurücksetzen",
-          eqHint: "±12 dB pro Band. Bei Anhebung sinkt der Gesamtpegel automatisch. Änderungen werden nach 3 Sekunden gespeichert.",
+          eqHint: "±6 dB pro Band. Bei Anhebung sinkt der Gesamtpegel automatisch. Änderungen werden nach 3 Sekunden gespeichert.",
           buttons: "Tastenbelegung",
           actions: ["Vorheriger Sender", "Nächster Sender", "Lauter", "Leiser"],
           defaults: "Standardbelegung",
@@ -499,7 +499,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           eqOn: "Enable equalizer",
           bass: "Bass", middle: "Midrange", treble: "Treble",
           eqReset: "Reset",
-          eqHint: "±12 dB per band. Boosting a band automatically lowers the overall level. Changes are saved after 3 seconds.",
+          eqHint: "±6 dB per band. Boosting a band automatically lowers the overall level. Changes are saved after 3 seconds.",
           buttons: "Button assignments",
           actions: ["Previous station", "Next station", "Louder", "Quieter"],
           defaults: "Default assignments",
@@ -690,7 +690,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         const label = document.createElement("label");
         label.className = "band";
         label.innerHTML = '<span data-t="' + name + '"></span>' +
-          '<input type="range" min="-12" max="12" value="0" disabled /><output></output>';
+          '<input type="range" min="-6" max="6" value="0" disabled /><output></output>';
         byId("bands").append(label);
         return label.querySelector("input");
       });
@@ -714,6 +714,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         eqSending = true;
         do {
           eqPending = false;
+          // Preserve the original HTTP encoding (12 means 0 dB).
           const levels = bands.map(x => String(x.valueAsNumber + 12).padStart(2, "0"));
           try {
             const res = await fetch("/eq/" + Number(eqOn.checked) + "/" + levels.join("/"),

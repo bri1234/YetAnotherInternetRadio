@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 struct Equalizer {
+    static constexpr int Limit = 6;
     bool enabled;
     int8_t db[3];
 
@@ -20,7 +21,10 @@ struct Equalizer {
         bits >>= 1;
         for (auto &value : db) {
             value = int((bits & 31) ^ 16) - 16;
+            // Preserve valid records from the original ±12 dB controls.
             if (value < -12 || value > 12) return false;
+            if (value < -Limit) value = -Limit;
+            if (value > Limit) value = Limit;
             bits >>= 5;
         }
         return true;

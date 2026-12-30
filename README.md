@@ -33,7 +33,7 @@ to restore the table above. Mute follows the two volume buttons.
 Wi-Fi setup always uses D5 + D6 at power-on. Leave D3 released during reset.
 
 Open **[Equalizer](Firmware/README.md#equalizer)** in the web interface to
-adjust bass, midrange and treble by up to ±12 dB. Switching it off keeps
+adjust bass, midrange and treble by up to ±6 dB. Switching it off keeps
 your slider settings for the next time you enable it.
 
 ## Wiring

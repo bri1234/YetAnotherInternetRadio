@@ -99,7 +99,7 @@ all three to 0 dB. The default is off.
 Each channel uses the same fixed-point gains before libmad synthesis.
 Bass covers subband 0, midrange 1–5 and treble 6–31. The boundaries are
 approximately 689 Hz and 4.13 kHz at 44.1 kHz, or 750 Hz and 4.5 kHz at
-48 kHz. Bass therefore also affects voices. Each slider spans ±12 dB in
+48 kHz. Bass therefore also affects voices. Older settings beyond ±6 dB are clipped to the nearest limit on load. Each slider spans ±6 dB in
 1 dB steps. The largest positive setting is subtracted from all three
 levels to reserve headroom. For example, +6/0/0 becomes 0/−6/−6 dB.
 The filter skips unity gains and bypasses processing when disabled or flat
@@ -445,7 +445,7 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 440,103 of
+The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 440,183 of
 1,044,464 bytes of program space. The decoder uses 20,224 of the 21,168
 bytes of spare IRAM.
 

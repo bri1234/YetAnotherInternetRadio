@@ -129,7 +129,7 @@ void parseLine() {
                 strncmp_P(line + 14, PSTR(" HTTP/"), 6)) return reply(400);
             route = line[13] == '1' ? Route::TitlesOn : Route::TitlesOff;
         } else if (!strncmp_P(line, PSTR("POST /eq/"), 9)) {
-            // /eq/1/00/12/24 = enabled, -12/0/+12 dB.
+            // /eq/1/06/12/18 = enabled, -6/0/+6 dB.
             if (line[9] != '0' && line[9] != '1') return reply(400);
             requestedEq.enabled = line[9] == '1';
             const char *p = line + 10;
@@ -137,7 +137,7 @@ void parseLine() {
                 if (*p != '/' || p[1] < '0' || p[1] > '2' || p[2] < '0' || p[2] > '9')
                     return reply(400);
                 db = 10 * (p[1] - '0') + (p[2] - '0') - 12;
-                if (db > 12) return reply(400);
+                if (db < -Equalizer::Limit || db > Equalizer::Limit) return reply(400);
                 p += 3;
             }
             if (strncmp_P(p, PSTR(" HTTP/"), 6)) return reply(400);
