@@ -16,7 +16,8 @@
 
 Station station{};
 uint8_t stationCount, stationNumber;
-bool english, storageOK;
+bool english, storageOK, showTitles;
+constexpr uint32_t TitlesBit = 1U << 25;
 Equalizer equalizer{};
 uint8_t buttonMap = DefaultButtons;
 
@@ -98,13 +99,13 @@ uint32_t identity(const char *url) {
 bool loadPreferences() {
     prefAddress = prefGeneration = lastSaved = 0;
     equalizer = {};
-    english = false;
+    english = showTitles = false;
     buttonMap = DefaultButtons;
     for (uint32_t addr = Prefs; addr < Prefs + 2 * Sector; addr += sizeof(Preference)) {
         Preference record;
         if (!readBytes(addr, &record, sizeof(record))) return false;
         Equalizer eq;
-        if (!eq.unpack(record.settings >> 9)) continue;
+        if (!eq.unpack((record.settings & ~TitlesBit) >> 9)) continue;
         uint8_t map = record.settings >> 1;
         if ((!map || validButtonMap(map)) && record.crc == ~update(~0U, &record, 12) &&
             (!prefAddress || newer(record.generation, prefGeneration))) {
@@ -113,13 +114,14 @@ bool loadPreferences() {
             lastSaved = record.key;
             equalizer = eq;
             english = record.settings & 1;
+            showTitles = record.settings & TitlesBit;
             buttonMap = map ? map : DefaultButtons;
         }
     }
     return true;
 }
 
-bool savePreferences(uint32_t key, bool en, uint8_t map) {
+bool savePreferences(uint32_t key, bool en, uint8_t map, bool titles) {
     uint32_t addr = prefAddress ? prefAddress + sizeof(Preference) : Prefs;
     while (addr % Sector) {
         Preference probe;
@@ -130,6 +132,7 @@ bool savePreferences(uint32_t key, bool en, uint8_t map) {
     if (addr == Prefs + 2 * Sector) addr = Prefs;
     if (addr % Sector == 0 && !ESP.flashEraseSector(addr / Sector)) return false;
     uint32_t settings = en | (uint32_t(equalizer.pack()) << 9);
+    if (titles) settings |= TitlesBit;
     if (map != DefaultButtons) settings |= uint32_t(map) << 1;
     Preference record{prefGeneration + 1, key, settings, 0};
     record.crc = ~update(~0U, &record, 12);
@@ -333,8 +336,18 @@ bool StationUpload::commit() {
 
 bool setButtonMap(uint8_t map) {
     if (map == buttonMap) return true;
-    if (!validButtonMap(map) || !storageOK || !savePreferences(lastSaved, english, map)) return false;
+    if (!validButtonMap(map) || !storageOK || !savePreferences(lastSaved, english, map, showTitles)) return false;
     buttonMap = map;
+    return true;
+}
+
+bool setShowTitles(bool enabled) {
+    if (enabled == showTitles) return true;
+    if (!storageOK || !savePreferences(lastSaved, english, buttonMap, enabled)) return false;
+    showTitles = enabled;
+    // ICY is negotiated at connection time. Tests reconnect on completion.
+    if (stationCount && !channelTestActive() && activeStreamTest() == StreamTest::Off)
+        audioSelect();
     return true;
 }
 
@@ -342,7 +355,7 @@ bool setLanguage(bool en) {
     if (en == english) {
         return true;
     }
-    if (!storageOK || !savePreferences(lastSaved, en, buttonMap)) return false;
+    if (!storageOK || !savePreferences(lastSaved, en, buttonMap, showTitles)) return false;
     english = en;
     return true;
 }
@@ -366,7 +379,7 @@ void stationsLoop() {
         return;
     }
     uint32_t key = dirty ? identity(station.url) : lastSaved;
-    if (savePreferences(key, english, buttonMap)) {
+    if (savePreferences(key, english, buttonMap, showTitles)) {
         lastSaved = key;
         dirty = false;
     }

@@ -110,8 +110,20 @@ public:
         metadataBlocks = metadataBytes = 0;
     }
 
-    bool plain() const {
-        return state == Chunk::Plain && !interval;
+    // Direct TCP-to-ring reads must stop before each ICY length byte.
+    size_t directBytes(size_t limit) const {
+        if (state != Chunk::Plain) return 0;
+        return interval && audio < limit ? audio : limit;
+    }
+
+    void commitAudio(size_t count) {
+        if (interval) audio -= count;
+    }
+
+    size_t parserBytes(size_t limit) const {
+        if (state != Chunk::Plain) return limit;
+        const size_t remaining = meta ? meta : 1;
+        return remaining < limit ? remaining : limit;
     }
 
     /// Parse one byte. The ring must have space for any audio byte.
@@ -157,9 +169,7 @@ public:
         }
         if (!interval || audio) {
             ring.put(b);
-            if (interval) {
-                --audio;
-            }
+            commitAudio(1);
         } else if (!meta) {
             ++metadataBlocks;
             ++metadataBytes;

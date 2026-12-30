@@ -169,7 +169,8 @@ empty list is valid. Two 4 KiB sectors at 0x21C000 and 0x21D000 hold
 Bit 0 of settings stores the language. Bits 1–8 store two bits per button
 in D3, D5, D6, D7 order. Zero in these eight bits selects the firmware defaults.
 Bit 9 enables the equalizer. Bits 10–24 hold three signed five-bit levels
-in bass, midrange and treble order. Older records load with the EQ off.
+in bass, midrange and treble order. Bit 25 enables ICY titles for all stations.
+Unset bits in older records leave the respective features off.
 The previous sector stays intact while the next one is erased.
 
 Before upgrading from LittleFS, export the list and import it in the web interface
@@ -275,12 +276,24 @@ eight bytes of change flags. Each 6 × 16 cell uses a vertically doubled
 [flash glyph](src/oled_font.h). Printable ASCII, German umlauts and ß
 are supported. Other characters appear as question marks.
 
-The OLED shows the station number, station name and playback status.
-The upper right shows Wi-Fi strength once per second. W0 means disconnected,
+The first line shows up to 21 characters of the station name. Line two shows
+the volume or mute state on the left, the local time in the center and Wi-Fi
+strength on the right. The clock shows `--:--` until the first SNTP reply and
+then uses 24-hour Berlin time with automatic daylight saving adjustments.
+Connection, error and test messages appear on line three. The initial address
+screen and Wi-Fi setup have their own layouts.
+
+Wi-Fi strength updates once per second. W0 means disconnected,
 invalid RSSI or at most −95 dBm. W1 covers −94 through −86 dBm, then
 each 5 dB raises the level until W9 at −50 dBm or stronger.
-This diagnostic build omits the ICY metadata request. Artist and title
-appear only if the station still sends metadata with a declared interval.
+
+In **Display**, enable **Show artist and track title** to request ICY metadata
+on all stations. The setting defaults to off. Changing it saves the preference
+and reconnects the current stream, briefly interrupting playback. During an
+audio test the change takes effect when the station reconnects. The display
+splits `StreamTitle` at the first ` - ` and shows up to 21 characters per line.
+Unsplit titles use the third line. Without a title, both lower lines stay blank.
+Metadata arrives ahead of buffered audio and can appear slightly early.
 See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 
 ## Project structure
@@ -312,7 +325,9 @@ scheduler cannot interrupt a running task. Flash access can temporarily delay th
 
 The lwIP higher bandwidth profile uses a TCP MSS of 1460 bytes. Plain
 audio reads go directly into contiguous free ring space, up to 1460 bytes
-per pass. Headers, HTTP chunks and ICY metadata use the 384-byte parser. The decoder normally looks ahead
+per pass. Direct reads stop at each ICY length byte. The 384-byte parser
+handles HTTP headers, chunked transfers and ICY metadata, including unsolicited
+metadata when the display option is off. The decoder normally looks ahead
 1,536 bytes. Under pressure it accepts a complete MPEG-1 Layer III frame
 with eight bytes of lookahead for libmad. If the buffer runs low, the radio
 refills it before resuming playback. After a stream failure the retry delays are 5, 10, 20, 40 and then
@@ -425,8 +440,8 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 73,688 of 81,920 bytes of static RAM and 430,247 of
-1,044,464 bytes of program space. The decoder uses 20,224 of the 21,504
+The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 438,343 of
+1,044,464 bytes of program space. The decoder uses 20,224 of the 21,168
 bytes of spare IRAM.
 
 Run `./test/run.sh` from `Firmware` on Linux with gcc, g++ and the address and

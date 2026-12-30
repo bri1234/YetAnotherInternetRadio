@@ -8,6 +8,7 @@ original = "Köln\thttps://radio.example/live\nJazz\thttp://example.org:8080/a\n
 saved = []
 channels = []
 trials = []
+titles = ["0"]
 buttons = ["0321"]
 eq = ["0,0,0,0"]
 
@@ -29,6 +30,10 @@ def respond(route):
     elif route.request.url.endswith("/audio-test"):
         assert route.request.method == "GET"
         route.fulfill(status=204)
+    elif "/titles/" in route.request.url:
+        assert route.request.method == "POST" and route.request.headers["x-radio"] == "1"
+        titles.append(route.request.url.split("/")[-1])
+        route.fulfill(status=204)
     elif "/eq/" in route.request.url:
         assert route.request.method == "POST" and route.request.headers["x-radio"] == "1"
         enabled, *levels = route.request.url.split("/eq/")[1].split("/")
@@ -43,7 +48,7 @@ def respond(route):
             saved.append(route.request.post_data_buffer)
             route.fulfill(status=204)
         else:
-            route.fulfill(body=original, headers={"X-Radio-Buttons": buttons[-1], "X-Radio-EQ": eq[-1]}, content_type="text/plain; charset=utf-8")
+            route.fulfill(body=original, headers={"X-Radio-Buttons": buttons[-1], "X-Radio-EQ": eq[-1], "X-Radio-Titles": titles[-1]}, content_type="text/plain; charset=utf-8")
     else:
         route.fulfill(body=html, content_type="text/html; charset=utf-8")
 
@@ -53,6 +58,18 @@ with sync_playwright() as playwright:
     page = browser.new_page(viewport={"width": 360, "height": 780})
     page.route("**/*", respond)
     page.goto("http://radio.local/")
+    page.click("#eq summary")
+    page.click("#display summary")
+    expect(page.locator("#titles")).not_to_be_checked()
+    page.check("#titles")
+    expect(page.locator("#titlesStatus")).to_have_text("Gespeichert")
+    page.reload()
+    page.click("#display summary")
+    expect(page.locator("#titles")).to_be_checked()
+    page.uncheck("#titles")
+    expect(page.locator("#titlesStatus")).to_have_text("Gespeichert")
+    assert titles == ["0", "1", "0"]
+    page.click("#display summary")
     page.click("#eq summary")
     bass = page.locator("#bands input").first
     expect(bass).to_be_disabled()

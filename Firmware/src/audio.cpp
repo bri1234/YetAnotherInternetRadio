@@ -618,8 +618,8 @@ void connectSource() {
     }
     memcpy(host, server, length); // Restore the optional port for the Host header.
     const int n = snprintf_P(headers.line, sizeof(headers.line),
-        PSTR("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: InternetRadio/1\r\nConnection: close\r\n\r\n"),
-        path ? path : "/", host);
+        PSTR("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: InternetRadio/1\r\n%sConnection: close\r\n\r\n"),
+        path ? path : "/", host, showTitles ? "Icy-MetaData: 1\r\n" : "");
     if (n <= 0 || size_t(n) >= sizeof(headers.line)) return retry(Playback::Retry, F("request"));
     const err_t status = transport.sendRequest(headers.line, uint16_t(n));
     if (status != ERR_OK) return tcpFailure(status);
@@ -698,9 +698,11 @@ void receiveStream() {
     }
     auto &headers = scratch.headers;
     uint8_t data[384];
-    const bool direct = playback != Playback::Connecting && body.plain();
-    size_t count = std::min(space, size_t(available));
-    count = std::min(count, direct ? size_t(1460) : sizeof(data));
+    const bool headersPending = playback == Playback::Connecting;
+    const size_t limit = std::min(space, size_t(available));
+    const size_t direct = headersPending ? 0 : body.directBytes(std::min(limit, size_t(1460)));
+    size_t count = direct ? direct : std::min(limit, sizeof(data));
+    if (!direct && !headersPending) count = body.parserBytes(count);
     uint8_t *dest = direct ? ring.writeSpan(count) : data;
     int n = transport.read(dest, uint16_t(count));
     measurements.tcpMaxUs = std::max(measurements.tcpMaxUs, uint32_t(micros() - start));
@@ -710,6 +712,7 @@ void receiveStream() {
     activity = millis();
     if (direct) {
         ring.commit(n);
+        body.commitAudio(n);
         counters.update(activity, n, n);
         return;
     }

@@ -13,7 +13,7 @@
 
 #include <Arduino.h>
 #include <new>
-#include <time.h>
+#include "network.h"
 #include "http_tcp.h"
 #include "audio.h"
 #include "stations.h"
@@ -49,6 +49,8 @@ enum class Route {
     TestRight,
     TestMp3,
     TestStatus,
+    TitlesOn,
+    TitlesOff,
     Eq,
     Buttons,
     German,
@@ -122,6 +124,10 @@ void parseLine() {
             route = Route::TestMp3;
         } else if (!strncmp_P(line, PSTR("GET /audio-test HTTP/"), 21)) {
             route = Route::TestStatus;
+        } else if (!strncmp_P(line, PSTR("POST /titles/"), 13)) {
+            if ((line[13] != '0' && line[13] != '1') ||
+                strncmp_P(line + 14, PSTR(" HTTP/"), 6)) return reply(400);
+            route = line[13] == '1' ? Route::TitlesOn : Route::TitlesOff;
         } else if (!strncmp_P(line, PSTR("POST /eq/"), 9)) {
             // /eq/1/00/12/24 = enabled, -12/0/+12 dB.
             if (line[9] != '0' && line[9] != '1') return reply(400);
@@ -202,6 +208,8 @@ void parseLine() {
         reply(startChannelTest(channel) ? 204 : 500);
     } else if (!storageOK) {
         reply(500);
+    } else if (route == Route::TitlesOn || route == Route::TitlesOff) {
+        reply(setShowTitles(route == Route::TitlesOn) ? 204 : 500);
     } else if (route == Route::Eq) {
         setEqualizer(requestedEq);
         reply(204);
@@ -317,9 +325,7 @@ int nextReport() {
     if (!offset) {
         ++offset;
         const auto &m = measurements;
-        const time_t now = time(nullptr);
-        // The clock starts near the Unix epoch until the first SNTP reply.
-        const unsigned unixSeconds = now >= 1577836800 ? unsigned(now) : 0;
+        const unsigned unixSeconds = unsigned(radioTime());
         return snprintf_P(line, sizeof(line),
             PSTR("uptime_ms=%u unix_s=%u rate_hz=%u frames=%u pcm_pairs=%u\n"
                  "mp3_refills=%u retries=%u sync_skips=%u mad_errors=%u last_mad=0x%x\n"
@@ -360,9 +366,10 @@ void sendStep() {
             for (unsigned i = 0; i < 4; ++i)
                 buttons[sizeof("X-Radio-Buttons: ") - 1 + i] += (buttonMap >> (2 * i)) & 3;
         }
-        char eq[32] = {};
+        char settings[56] = {};
         if (route == Route::Stations)
-            snprintf_P(eq, sizeof(eq), PSTR("X-Radio-EQ: %d,%d,%d,%d\r\n"),
+            snprintf_P(settings, sizeof(settings), PSTR("X-Radio-Titles: %d\r\nX-Radio-EQ: %d,%d,%d,%d\r\n"),
+                       showTitles,
                        equalizer.enabled, equalizer.db[0], equalizer.db[1], equalizer.db[2]);
         char length[32] = {};
         if (!report && response != 204)
@@ -372,7 +379,7 @@ void sendStep() {
                  "X-Content-Type-Options: nosniff\r\nContent-Language: %s\r\n"
                  "%s%s%sContent-Type: %s\r\n%s\r\n"),
             response, response < 300 ? "OK" : "Error", english ? "en" : "de", extra,
-            route == Route::Stations ? buttons : "", eq,
+            route == Route::Stations ? buttons : "", settings,
             html ? "text/html; charset=utf-8\r\nContent-Encoding: gzip" : "text/plain; charset=utf-8",
             length);
         if (n <= 0 || size_t(n) >= sizeof(line)) return client.close(true);

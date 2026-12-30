@@ -28,7 +28,8 @@ struct Station {
 
 extern Station station;
 extern uint8_t stationCount, stationNumber;
-extern bool english;
+extern bool english, showTitles;
+bool setShowTitles(bool enabled);
 /// Two bits per pin (D3, D5, D6, D7), low bits first. Actions are
 /// 0 previous, 1 next, 2 louder, 3 quieter.
 constexpr uint8_t DefaultButtons = 0 | (3 << 2) | (2 << 4) | (1 << 6);

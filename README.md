@@ -82,9 +82,13 @@ pio run -e nodemcuv2
 The default playback profile uses saved credentials and stations. Prev, Next,
 volume control, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
 The clock synchronizes automatically via NTP after Wi-Fi connects.
+During playback the station name fills the first line. The second line
+shows volume, Berlin local time and Wi-Fi strength.
 The OLED shows the setup key during provisioning and playback information
 during regular use. The [SSD1315 driver](Firmware/src/ssd1315.cpp) writes
-changed text directly to display RAM.
+changed text directly to display RAM. Under **Display**, switch on **Show
+artist and track title** to use the bottom two lines for stations that send
+ICY metadata. Changing this global setting briefly reconnects the stream.
 
 Station data now occupies 56 KiB of raw flash. When upgrading from LittleFS,
 export the list before flashing and import it in the web UI, or use the

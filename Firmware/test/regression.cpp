@@ -14,6 +14,8 @@
 #include <cmath>
 
 uint32_t wifiDrops;
+static time_t simulatedTime;
+time_t radioTime() { return simulatedTime; }
 bool networkReady() {
     deliverStream();
     return true;
@@ -334,6 +336,58 @@ void connectRadio() {
     audioLoop();
     assert(streamSocket.output.find("Icy-MetaData") == string::npos);
     assert(streamSocket.output.find("GET /radio HTTP/1.0\r\nHost: a:8000\r\n") == 0);
+}
+
+void titleTests() {
+    const string path = "POST /titles/";
+    const string auth = " HTTP/1.1\r\nX-Radio: 1\r\n\r\n";
+    assert(!showTitles);
+    request(path + "1 HTTP/1.1\r\n\r\n", 403);
+    request(path + "2" + auth, 400);
+    request(path + "1" + auth, 204);
+    stationsBegin();
+    assert(showTitles);
+    request("GET /stations HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("X-Radio-Titles: 1\r\n") != string::npos);
+    streamSocket = {};
+    audioSelect();
+    now += 300;
+    audioLoop();
+    audioLoop();
+    assert(streamSocket.output.find("Icy-MetaData: 1\r\n") != string::npos);
+    streamSocket.input = "HTTP/1.1 200 OK\r\nicy-metaint: 512\r\n\r\n";
+    audioLoop();
+    string block = "StreamTitle='Band - Song';";
+    block.resize(32, 0);
+    streamSocket.input = string(512, 'a') + char(0) + string(512, 'b') + char(2) + block;
+    for (int i = 0; i < 10; ++i) audioLoop();
+    assert(string(title) == "Band - Song");
+
+    // Chunk boundaries can split metadata, even when titles are unsolicited.
+    StreamBody chunked;
+    Mp3Ring audio;
+    uint8_t bytes[8], out[8];
+    char parsed[161] = {};
+    audio.begin(bytes, sizeof(bytes));
+    chunked.begin(true, 4);
+    const string chunks = "7\r\nabcd" + string(1, char(2)) + block.substr(0, 2) +
+                          "\r\n22\r\n" + block.substr(2) + "efgh\r\n";
+    for (uint8_t b : chunks) {
+        assert(chunked.directBytes(1460) == 0);
+        assert(chunked.feed(b, audio, parsed));
+    }
+    assert(audio.size() == 8 && string(parsed) == "Band - Song");
+    audio.peek(out, 8);
+    assert(!memcmp(out, "abcdefgh", 8));
+    request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
+    assert(web.output.find("icy_interval=512 icy_blocks=2 icy_bytes=34") != string::npos);
+    assert(web.output.find("ring=1024 ") != string::npos);
+    request(path + "1" + auth, 204);
+    assert(title[0]);
+    request(path + "0" + auth, 204);
+    assert(!title[0] && playback == Playback::Idle);
+    stationsBegin();
+    assert(!showTitles);
 }
 
 void dnsTests() {
@@ -786,11 +840,37 @@ void displayTests() {
     assert(!memcmp(screen[2], "radio.local", 11));
     assert(!memcmp(screen[4], "192.168.1.2", 11));
     now += 4500;
+    setenv("TZ", "Europe/Berlin", 1);
+    tzset();
+    playback = Playback::Playing;
+    muted = english = false;
+    adjustVolume(30 - volumeLevel());
     stationCount = stationNumber = 1;
     strcpy(station.name, "Rádio äöüß");
     strcpy(title, "Band - Song");
     refresh();
-    assert(!memcmp(screen[2], "R?dio ", 6) && screen[2][6] == 130 && screen[2][9] == 133);
+    assert(screen[4][0] == ' ' && screen[6][0] == ' ');
+    assert(!memcmp(screen[2], "-30 dB  --:--      W8", 21));
+    simulatedTime = 1774745999;
+    refresh();
+    assert(!memcmp(screen[2] + 8, "01:59", 5));
+    ++simulatedTime;
+    refresh();
+    assert(!memcmp(screen[2] + 8, "03:00", 5));
+    simulatedTime = 1792889999;
+    refresh();
+    assert(!memcmp(screen[2] + 8, "02:59", 5));
+    ++simulatedTime;
+    muted = true;
+    playback = Playback::Buffering;
+    refresh();
+    assert(!memcmp(screen[2], "Stumm   02:00      W8", 21));
+    assert(!memcmp(screen[4], "Laden", 5));
+    muted = false;
+    playback = Playback::Playing;
+    showTitles = true;
+    refresh();
+    assert(!memcmp(screen[0], "R?dio ", 6) && screen[0][6] == 130 && screen[0][9] == 133);
     assert(!memcmp(screen[4], "Band ", 5) && !memcmp(screen[6], "Song ", 5));
     const auto previous = writes;
     refresh();
@@ -828,6 +908,7 @@ int main(int argc, char **argv) {
     startupTests();
     receptionTests();
     storageTests();
+    titleTests();
     dnsTests();
     channelTests();
     audioTests();

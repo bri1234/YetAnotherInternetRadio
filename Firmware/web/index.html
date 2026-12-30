@@ -120,7 +120,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       }
       details summary { cursor: pointer; font-size: 18px; font-weight: 650; }
       #eq input { padding: 0; accent-color: var(--accent); margin: 0; }
-      #eqOn { width: 20px; height: 20px; vertical-align: middle; }
+      #eqOn, #titles { width: 20px; height: 20px; vertical-align: middle; }
       #eq .band { display: grid; grid-template-columns: 58px minmax(0,1fr) 56px; gap: 8px; align-items: center; }
       #eq output { text-align: right; font-variant-numeric: tabular-nums; }
       #eqError { color: var(--accent); }
@@ -357,6 +357,12 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           <button id="right" data-t="testRight" disabled></button>
         </div>
       </section>
+      <details id="display">
+        <summary data-t="display"></summary>
+        <label><input id="titles" type="checkbox" disabled /> <span data-t="titles"></span></label>
+        <p data-t="titlesHint"></p>
+        <div id="titlesStatus" role="status"></div>
+      </details>
       <details id="eq">
         <summary>Equalizer</summary>
         <label><input id="eqOn" type="checkbox" disabled /> <span data-t="eqOn"></span></label>
@@ -433,6 +439,9 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       const byId = (id) => document.getElementById(id);
       const words = {
         de: {
+          display: "Anzeige",
+          titles: "Interpret und Titel anzeigen",
+          titlesHint: "Gilt für alle Sender. Beim Umschalten wird die Wiedergabe kurz unterbrochen. Ohne Titelinformationen bleiben die unteren Zeilen leer.",
           eqOn: "Equalizer aktiv",
           bass: "Tiefen", middle: "Mitten", treble: "Höhen",
           eqReset: "Zurücksetzen",
@@ -484,6 +493,9 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           invalid: "Name bis 64 Byte, HTTP(S)-Adresse bis 384 Byte.",
         },
         en: {
+          display: "Display",
+          titles: "Show artist and track title",
+          titlesHint: "Applies to all stations. Switching briefly interrupts playback. The bottom lines stay blank if the station sends no track information.",
           eqOn: "Enable equalizer",
           bass: "Bass", middle: "Midrange", treble: "Treble",
           eqReset: "Reset",
@@ -669,6 +681,10 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       byId("right").onclick = () => testChannel("right");
 
       const defaults = "0321";
+      const titles = byId("titles");
+      let titlesStatus = "";
+      titles.onchange = () => post("/titles/" + Number(titles.checked));
+
       const eqOn = byId("eqOn");
       const bands = ["bass", "middle", "treble"].map(name => {
         const label = document.createElement("label");
@@ -752,6 +768,8 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
       /** Refresh the labels, station rows and enabled controls from the editor state. */
       function render() {
+        titles.disabled = !ready || busy;
+        byId("titlesStatus").textContent = titlesStatus ? translate(titlesStatus) : "";
         renderEq();
         renderButtons();
         showResults();
@@ -923,6 +941,8 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
       /** Save the list or settings through the radio and show the result. */
       async function post(path, body = "") {
+        const display = path.startsWith("/titles/");
+        if (display) titlesStatus = "";
         const buttons = path.startsWith("/buttons/");
         if (buttons) buttonStatus = "";
         busy = true;
@@ -931,6 +951,10 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           const res = await fetch(path, { method: "POST", headers: { "X-Radio": "1" }, body });
           if (!res.ok) {
             throw Error();
+          }
+          if (display) {
+            titlesStatus = "ok";
+            return;
           }
           if (buttons) {
             savedButtons = assignments.join("");
@@ -944,7 +968,10 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           }
           showStatus(dirty ? "dirty" : "ok");
         } catch {
-          if (buttons) buttonStatus = "error";
+          if (display) {
+            titles.checked = !titles.checked;
+            titlesStatus = "error";
+          } else if (buttons) buttonStatus = "error";
           else showStatus("error", true);
         } finally {
           busy = false;
@@ -971,6 +998,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
             throw Error();
           }
           lang = res.headers.get("Content-Language") === "en" ? "en" : "de";
+          titles.checked = res.headers.get("X-Radio-Titles") === "1";
           const eq = (res.headers.get("X-Radio-EQ") || "0,0,0,0").split(",");
           eqOn.checked = eq[0] === "1";
           bands.forEach((x, i) => x.value = eq[i + 1]);

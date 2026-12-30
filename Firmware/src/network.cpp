@@ -14,13 +14,18 @@
 #include <ESP8266WiFi.h>
 #include <lwip/apps/mdns.h>
 #include "memory_monitor.h"
-#include <time.h>
+#include <TZ.h>
 #include "network.h"
 #include "display.h"
 #include "webserver.h"
 #include "setup_portal.h"
 
 uint32_t wifiDrops;
+
+time_t radioTime() {
+    const time_t now = time(nullptr);
+    return now >= 1577836800 ? now : 0;
+}
 
 namespace {
 IPAddress current;
@@ -97,8 +102,8 @@ void wifiLoop() {
             WiFi.setSleepMode(WIFI_NONE_SLEEP);
             radioReport(PSTR("wifi ip=%u.%u.%u.%u\n"), current[0], current[1], current[2], current[3]);
             displayAddress();
-            // Start asynchronous SNTP in UTC after DHCP, also on reconnect.
-            configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+            // Keep UTC timestamps and use Berlin rules for localtime_r.
+            configTime(TZ_Europe_Berlin, "pool.ntp.org", "time.cloudflare.com");
         }
     }
     if (!current.isSet()) {

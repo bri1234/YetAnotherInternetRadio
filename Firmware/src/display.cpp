@@ -108,7 +108,7 @@ const __FlashStringHelper *label() {
     }
     switch (playback) {
     case Playback::Playing:
-        return (muted || !volumeLevel()) ? TR("Stumm", "Muted") : F("Live");
+        return nullptr;
     case Playback::Buffering:
         return TR("Laden", "Buffering");
     case Playback::Retry:
@@ -126,17 +126,17 @@ void redraw(uint32_t now) {
     if (now - shownAt >= 4500) address = false;
     const bool online = networkReady();
     const bool showIP = !channelTestActive() && online && (address || !stationCount);
-    char status[48];
-    const auto *state = showIP && stationCount ? TR("Verbunden", "Connected") : label();
-    unsigned prefix = 0;
-    if (!showIP && stationNumber)
-        prefix = snprintf_P(status, sizeof(status), PSTR("%02u/%02u "), stationNumber, stationCount);
-    strncpy_P(status + prefix, reinterpret_cast<PGM_P>(state), sizeof(status) - prefix - 1);
-    status[sizeof(status) - 1] = 0;
-    if (!showIP && playback == Playback::Playing && !muted && volumeLevel() &&
-        activeStreamTest() == StreamTest::Off && online && stationCount && storageOK) {
-        snprintf_P(status + prefix, sizeof(status) - prefix, PSTR("Live %d dB"),
-                   volumeLevel() - MaxVolume);
+    char status[32];
+    static char clockText[6] = "--:--";
+    static time_t lastMinute;
+    const time_t seconds = radioTime();
+    if (seconds / 60 != lastMinute) {
+        struct tm local;
+        if (seconds && localtime_r(&seconds, &local))
+            snprintf_P(clockText, sizeof(clockText), PSTR("%02d:%02d"), local.tm_hour, local.tm_min);
+        else
+            strcpy_P(clockText, PSTR("--:--"));
+        lastMinute = seconds / 60;
     }
     static uint32_t sampled;
     static int level = -1;
@@ -144,8 +144,10 @@ void redraw(uint32_t now) {
         level = online ? wifiLevel(true, WiFi.RSSI()) : 0;
         sampled = online ? now : now - 1000;
     }
-    line(0, status, nullptr, level);
+    const auto *state = showIP && stationCount ? TR("Verbunden", "Connected") : label();
     if (showIP) {
+        strcpy_P(status, reinterpret_cast<PGM_P>(state));
+        line(0, status, nullptr, level);
         const auto ip = WiFi.localIP();
         char buffer[16];
         strcpy_P(buffer, PSTR("radio.local"));
@@ -154,9 +156,24 @@ void redraw(uint32_t now) {
         line(2, buffer);
         line(3, nullptr);
     } else {
-        const char *split = strstr(title, " - ");
-        line(1, station.name);
-        line(2, title, split);
+        line(0, station.name);
+        // Keep the clock centered and the WLAN level at the right edge.
+        if (muted || !volumeLevel())
+            strcpy_P(status, reinterpret_cast<PGM_P>(TR("Stumm", "Muted")));
+        else
+            snprintf_P(status, sizeof(status), PSTR("%d dB"), volumeLevel() - MaxVolume);
+        const size_t n = strlen(status);
+        memset(status + n, ' ', 8 - n);
+        strcpy(status + 8, clockText);
+        line(1, status, nullptr, level);
+        if (state) {
+            strcpy_P(status, reinterpret_cast<PGM_P>(state));
+            line(2, status);
+            line(3, nullptr);
+            return;
+        }
+        const char *split = showTitles ? strstr(title, " - ") : nullptr;
+        line(2, showTitles ? title : nullptr, split);
         line(3, split ? split + 3 : nullptr);
     }
 }

@@ -15,6 +15,7 @@
 
 #include "buttons.h"
 #include <stdint.h>
+#include <time.h>
 extern uint32_t wifiDrops;
 
 /// Connected networks use levels 1..9, with 5 dB between steps.
@@ -31,3 +32,6 @@ void wifiLoop();
 
 /// Return whether Wi-Fi is connected and an IP address has been registered.
 bool networkReady();
+
+/// UTC Unix time, or zero before the first SNTP synchronization.
+time_t radioTime();
