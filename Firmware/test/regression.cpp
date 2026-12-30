@@ -2,6 +2,7 @@
 #include "audio.h"
 #include "display.h"
 #include "ssd1315.h"
+#include "clock_font.h"
 #include "stream.h"
 #include "stream_tcp.h"
 #include "sample_clock.h"
@@ -849,14 +850,36 @@ void displayTests() {
     strcpy(station.name, "Rádio äöüß");
     strcpy(title, "Band - Song");
     refresh();
-    assert(screen[4][0] == ' ' && screen[6][0] == ' ');
-    assert(!memcmp(screen[2], "-30 dB  --:--      W8", 21));
+    auto checkClock = [](const char *text) {
+        for (int page = 4; page < 8; ++page) {
+            assert(!memcmp(screen[page], "   ", 3));
+            assert(!memcmp(screen[page] + 18, "   ", 3));
+            for (int i = 0; i < 5; ++i) {
+                assert(screen[page][3 + i * 3] == ClockGlyph);
+                assert(screen[page][4 + i * 3] == text[i]);
+            }
+        }
+    };
+    // Check the page order and the full set of large clock glyphs.
+    static_assert(sizeof(clockFont) == 864);
+    const char glyphs[] = "0123456789:-";
+    for (unsigned i = 0; i < 12; ++i) {
+        uint8_t pixels[4][18];
+        for (unsigned page = 0; page < 4; ++page)
+            clockPixels(pixels[page], glyphs[i], page + 4);
+        assert(!memcmp(pixels, clockFont[i], sizeof(pixels)));
+        for (unsigned prev = 0; prev < i; ++prev)
+            assert(memcmp(pixels, clockFont[prev], sizeof(pixels)));
+    }
+    checkClock("--:--");
+    assert(!memcmp(screen[2], "-30 dB             W8", 21));
     simulatedTime = 1774745999;
     refresh();
-    assert(!memcmp(screen[2] + 8, "01:59", 5));
+    checkClock("01:59");
     ++simulatedTime;
     refresh();
-    assert(!memcmp(screen[2] + 8, "03:00", 5));
+    checkClock("03:00");
+    showTitles = true;
     simulatedTime = 1792889999;
     refresh();
     assert(!memcmp(screen[2] + 8, "02:59", 5));
@@ -878,6 +901,14 @@ void displayTests() {
     strcpy(title, "Band - Son");
     refresh();
     assert(screen[6][3] == ' ' && writes == previous + 2);
+    showTitles = false;
+    refresh();
+    checkClock("02:00");
+    const unsigned beforeMinute = writes;
+    simulatedTime += 60;
+    refresh();
+    checkClock("02:01");
+    assert(writes == beforeMinute + 4);
 }
 
 void startupTests() {

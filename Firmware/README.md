@@ -277,8 +277,12 @@ eight bytes of change flags. Each 6 × 16 cell uses a vertically doubled
 are supported. Other characters appear as question marks.
 
 The first line shows up to 21 characters of the station name. Line two shows
-the volume or mute state on the left, the local time in the center and Wi-Fi
-strength on the right. The clock shows `--:--` until the first SNTP reply and
+the volume or mute state on the left and Wi-Fi strength on the right.
+With track information disabled, a large clock spans the bottom two lines
+during playback. The [clock font](src/clock_font.h) contains twelve native
+18 × 32 bitmaps in 864 bytes of flash. The driver reads one 18-byte page at
+a time into the existing transfer buffer. Enabling track information moves the clock to the center of line two.
+The clock shows `--:--` until the first SNTP reply and
 then uses 24-hour Berlin time with automatic daylight saving adjustments.
 Connection, error and test messages appear on line three. The initial address
 screen and Wi-Fi setup have their own layouts.
@@ -440,7 +444,7 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 438,343 of
+The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 439,383 of
 1,044,464 bytes of program space. The decoder uses 20,224 of the 21,168
 bytes of spare IRAM.
 

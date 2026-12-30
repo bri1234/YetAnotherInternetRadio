@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include "ssd1315.h"
 #include "oled_font.h"
+#include "clock_font.h"
 
 namespace ssd1315 {
 namespace {
@@ -82,7 +83,9 @@ uint8_t begin() {
 
 bool write(uint8_t page, uint8_t group, const uint8_t *characters) {
     uint8_t pixels[18] = {};
-    for (unsigned i = 0; i < 3; ++i) {
+    if (characters[0] == ClockGlyph) {
+        clockPixels(pixels, characters[1], page);
+    } else for (unsigned i = 0; i < 3; ++i) {
         for (unsigned col = 0; col < 5; ++col) {
             uint8_t bits = pgm_read_byte(&font[characters[i] - ' '][col]);
             // Double the height of each pixel, expanding four bits into eight.

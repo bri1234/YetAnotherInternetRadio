@@ -46,15 +46,33 @@ uint8_t nextGlyph(const char *&s) {
     return '?';
 }
 
+void cell(unsigned row, unsigned x, uint8_t c) {
+    if (cells[row][x] == c) return;
+    cells[row][x] = c;
+    dirty[row * 2] |= 1U << (x / 3);
+    dirty[row * 2 + 1] |= 1U << (x / 3);
+}
+
+// Five centered groups leave one blank group on either side.
+void largeClock(const char *text) {
+    for (unsigned row = 2; row < 4; ++row) {
+        for (unsigned x = 0; x < 21; ++x) {
+            uint8_t c = ' ';
+            if (x >= 3 && x < 18) {
+                if (x % 3 == 0) c = ssd1315::ClockGlyph;
+                if (x % 3 == 1) c = text[x / 3 - 1];
+            }
+            cell(row, x, c);
+        }
+    }
+}
+
 void line(unsigned row, const char *text, const char *end = nullptr, int level = -1) {
     for (unsigned x = 0; x < 21; ++x) {
         uint8_t c = ' ';
         if (level >= 0 && x >= 19) c = x == 19 ? 'W' : '0' + level;
         else if (text && text != end && *text) c = nextGlyph(text);
-        if (cells[row][x] == c) continue;
-        cells[row][x] = c;
-        dirty[row * 2] |= 1U << (x / 3);
-        dirty[row * 2 + 1] |= 1U << (x / 3);
+        cell(row, x, c);
     }
 }
 
@@ -162,9 +180,11 @@ void redraw(uint32_t now) {
             strcpy_P(status, reinterpret_cast<PGM_P>(TR("Stumm", "Muted")));
         else
             snprintf_P(status, sizeof(status), PSTR("%d dB"), volumeLevel() - MaxVolume);
-        const size_t n = strlen(status);
-        memset(status + n, ' ', 8 - n);
-        strcpy(status + 8, clockText);
+        if (showTitles) {
+            const size_t n = strlen(status);
+            memset(status + n, ' ', 8 - n);
+            strcpy(status + 8, clockText);
+        }
         line(1, status, nullptr, level);
         if (state) {
             strcpy_P(status, reinterpret_cast<PGM_P>(state));
@@ -172,8 +192,12 @@ void redraw(uint32_t now) {
             line(3, nullptr);
             return;
         }
-        const char *split = showTitles ? strstr(title, " - ") : nullptr;
-        line(2, showTitles ? title : nullptr, split);
+        if (!showTitles) {
+            largeClock(clockText);
+            return;
+        }
+        const char *split = strstr(title, " - ");
+        line(2, title, split);
         line(3, split ? split + 3 : nullptr);
     }
 }

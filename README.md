@@ -83,7 +83,8 @@ The default playback profile uses saved credentials and stations. Prev, Next,
 volume control, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
 The clock synchronizes automatically via NTP after Wi-Fi connects.
 During playback the station name fills the first line. The second line
-shows volume, Berlin local time and Wi-Fi strength.
+shows volume and Wi-Fi strength. A large clock below shows Berlin local time.
+When track information is enabled, the clock moves to the center of line two.
 The OLED shows the setup key during provisioning and playback information
 during regular use. The [SSD1315 driver](Firmware/src/ssd1315.cpp) writes
 changed text directly to display RAM. Under **Display**, switch on **Show
