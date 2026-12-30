@@ -9,6 +9,6 @@ uint8_t begin();
 // in its second cell. The same group is stored in both bottom rows.
 constexpr uint8_t ClockGlyph = 0;
 
-// Write three 6x16 cells or one clock glyph, one 8-pixel page per call.
+// Write three 7x16 cells or one clock glyph, one 8-pixel page per call.
 bool write(uint8_t page, uint8_t group, const uint8_t *characters);
 }

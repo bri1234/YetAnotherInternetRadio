@@ -24,8 +24,8 @@
 namespace {
 bool present, address;
 uint32_t shownAt, refreshAt;
-uint8_t cells[4][21]; // Character codes only, pixels live in the panel.
-uint8_t dirty[8];     // Seven groups of three characters per page.
+uint8_t cells[4][21]; // Six text groups or seven clock groups.
+uint8_t dirty[8];     // One bit per group on each 8-pixel page.
 
 // Consume one UTF-8 character. Unsupported glyphs occupy one cell.
 uint8_t nextGlyph(const char *&s) {
@@ -53,24 +53,28 @@ void cell(unsigned row, unsigned x, uint8_t c) {
     dirty[row * 2 + 1] |= 1U << (x / 3);
 }
 
-// Five centered groups leave one blank group on either side.
+// The two layouts use different group widths. Repaint the full row on a switch.
+void layout(unsigned row, bool clock) {
+    if ((cells[row][0] == ssd1315::ClockGlyph) != clock)
+        dirty[row * 2] = dirty[row * 2 + 1] = clock ? 0x7f : 0x3f;
+}
+
 void largeClock(const char *text) {
     for (unsigned row = 2; row < 4; ++row) {
-        for (unsigned x = 0; x < 21; ++x) {
-            uint8_t c = ' ';
-            if (x >= 3 && x < 18) {
-                if (x % 3 == 0) c = ssd1315::ClockGlyph;
-                if (x % 3 == 1) c = text[x / 3 - 1];
-            }
-            cell(row, x, c);
+        layout(row, true);
+        for (unsigned group = 0; group < 7; ++group) {
+            cell(row, 3 * group, ssd1315::ClockGlyph);
+            cell(row, 3 * group + 1, group && group < 6 ? text[group - 1] : ' ');
+            cell(row, 3 * group + 2, ' ');
         }
     }
 }
 
 void line(unsigned row, const char *text, const char *end = nullptr, int level = -1) {
-    for (unsigned x = 0; x < 21; ++x) {
+    layout(row, false);
+    for (unsigned x = 0; x < 18; ++x) {
         uint8_t c = ' ';
-        if (level >= 0 && x >= 19) c = x == 19 ? 'W' : '0' + level;
+        if (level >= 0 && x >= 16) c = x == 16 ? 'W' : '0' + level;
         else if (text && text != end && *text) c = nextGlyph(text);
         cell(row, x, c);
     }

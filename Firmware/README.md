@@ -271,12 +271,13 @@ retain volume and each reboot starts at −30 dB.
 
 The [SSD1315 driver](src/ssd1315.cpp) probes both addresses at startup.
 The serial log reports the detected address or 0x00 if no panel responds.
-The display holds the pixel data. The ESP keeps 84 character codes and
-eight bytes of change flags. Each 6 × 16 cell uses a vertically doubled
-[flash glyph](src/oled_font.h). Printable ASCII, German umlauts and ß
+The display holds the pixel data. The ESP reserves 84 bytes for text and clock groups and
+eight bytes of change flags. Each 7 × 16 cell uses a native 6 × 14
+[flash glyph](src/oled_font.h) with one column of spacing and a blank
+scanline above and below. Printable ASCII, German umlauts and ß
 are supported. Other characters appear as question marks.
 
-The first line shows up to 21 characters of the station name. Line two shows
+The first line shows up to 18 characters of the station name. Line two shows
 the volume or mute state on the left and Wi-Fi strength on the right.
 With track information disabled, a large clock spans the bottom two lines
 during playback. The [clock font](src/clock_font.h) contains twelve native
@@ -295,7 +296,7 @@ In **Display**, enable **Show artist and track title** to request ICY metadata
 on all stations. The setting defaults to off. Changing it saves the preference
 and reconnects the current stream, briefly interrupting playback. During an
 audio test the change takes effect when the station reconnects. The display
-splits `StreamTitle` at the first ` - ` and shows up to 21 characters per line.
+splits `StreamTitle` at the first ` - ` and shows up to 18 characters per line.
 Unsplit titles use the third line. Without a title, both lower lines stay blank.
 Metadata arrives ahead of buffered audio and can appear slightly early.
 See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
@@ -307,7 +308,7 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | [main.cpp](src/main.cpp) | Startup sequence, scheduler and diagnostics |
 | [network.cpp](src/network.cpp), [setup_portal.cpp](src/setup_portal.cpp) | Smartphone setup portal, DHCP, mDNS and clock synchronization |
 | [audio.cpp](src/audio.cpp), [stream.h](src/stream.h), [stream_tcp.h](src/stream_tcp.h) | Raw TCP, HTTP, ICY metadata, MP3 ring buffer, decoder and I²S |
-| [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 21 characters each |
+| [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 18 characters each |
 | [stations.cpp](src/stations.cpp) | Flash slots for stations and a journal for station selection, language and buttons |
 | [webserver.cpp](src/webserver.cpp), [index.html](web/index.html) | HTTP requests and browser interface |
 | [embed.py](embed.py) | Compress the web interface, exclude the duplicate decoder and check available IRAM |
@@ -322,7 +323,7 @@ scheduler cannot interrupt a running task. Flash access can temporarily delay th
 | Task | Target per call | Work |
 |---|---:|---|
 | `buttonsLoop()` | 0.1 ms | Sample and debounce the buttons every 10 ms |
-| `displayLoop()` | 2 ms | Send up to 18 pixel bytes per call when text changes |
+| `displayLoop()` | 2 ms | Send up to 21 pixel bytes per call when text changes |
 | `webserverLoop()` | 2 ms | Read up to 192 bytes or send up to 384 bytes |
 | `wifiLoop()` | 0.1 ms | Service mDNS and check the connection once per second |
 | `stationsLoop()` | 2 ms | Save the selection three seconds after the last station change |
@@ -444,7 +445,7 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 439,383 of
+The SSD1315 build uses 73,868 of 81,920 bytes of static RAM and 440,103 of
 1,044,464 bytes of program space. The decoder uses 20,224 of the 21,168
 bytes of spare IRAM.
 

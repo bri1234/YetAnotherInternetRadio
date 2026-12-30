@@ -82,19 +82,15 @@ uint8_t begin() {
 }
 
 bool write(uint8_t page, uint8_t group, const uint8_t *characters) {
-    uint8_t pixels[18] = {};
-    if (characters[0] == ClockGlyph) {
-        clockPixels(pixels, characters[1], page);
-    } else for (unsigned i = 0; i < 3; ++i) {
-        for (unsigned col = 0; col < 5; ++col) {
-            uint8_t bits = pgm_read_byte(&font[characters[i] - ' '][col]);
-            // Double the height of each pixel, expanding four bits into eight.
-            bits = (page & 1) ? (bits >> 4) : (bits & 15);
-            bits = (bits | (bits << 2)) & 0x33;
-            bits = (bits | (bits << 1)) & 0x55;
-            pixels[6 * i + col] = bits | (bits << 1);
-        }
+    uint8_t pixels[21] = {};
+    const bool clock = characters[0] == ClockGlyph;
+    const unsigned width = clock ? 18 : 21;
+    if (clock) {
+        if (characters[1] != ' ') clockPixels(pixels, characters[1], page);
+    } else {
+        for (unsigned i = 0; i < 3; ++i)
+            memcpy_P(pixels + i * 7, font[characters[i] - ' '][page & 1], 6);
     }
-    return position(page, 1 + group * sizeof(pixels)) && transfer(0x40, pixels, sizeof(pixels));
+    return position(page, 1 + group * width) && transfer(0x40, pixels, width);
 }
 } // namespace ssd1315

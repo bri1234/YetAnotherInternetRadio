@@ -3,6 +3,7 @@
 #include "display.h"
 #include "ssd1315.h"
 #include "clock_font.h"
+#include "oled_font.h"
 #include "stream.h"
 #include "stream_tcp.h"
 #include "sample_clock.h"
@@ -813,7 +814,7 @@ uint8_t begin() {
     return 0x3c;
 }
 bool write(uint8_t page, uint8_t group, const uint8_t *cells) {
-    assert(page < 8 && group < 7);
+    assert(page < 8 && group < (cells[0] == ClockGlyph ? 7 : 6));
     memcpy(screen[page] + group * 3, cells, 3);
     ++writes;
     return true;
@@ -825,6 +826,7 @@ void displayTests() {
     displayBegin();
     displaySetup("A2B3C4D5E6F7");
     assert(!memcmp(screen[4], "A2B3C4D5E6F7", 12));
+    assert(!memcmp(screen[6], "http://192.168.4.1", 18));
     displaySetup(nullptr);
     for (auto &row : screen) for (auto c : row) assert(c == ' ');
     auto refresh = [] {
@@ -852,14 +854,22 @@ void displayTests() {
     refresh();
     auto checkClock = [](const char *text) {
         for (int page = 4; page < 8; ++page) {
-            assert(!memcmp(screen[page], "   ", 3));
-            assert(!memcmp(screen[page] + 18, "   ", 3));
+            assert(screen[page][0] == ClockGlyph && screen[page][1] == ' ');
+            assert(screen[page][18] == ClockGlyph && screen[page][19] == ' ');
             for (int i = 0; i < 5; ++i) {
                 assert(screen[page][3 + i * 3] == ClockGlyph);
                 assert(screen[page][4 + i * 3] == text[i]);
             }
         }
     };
+    // Text occupies the middle 14 scanlines of each 16-pixel cell.
+    static_assert(sizeof(font) == 102 * 12);
+    for (const auto &glyph : font) {
+        for (unsigned x = 0; x < 6; ++x) {
+            assert(!(glyph[0][x] & 1));
+            assert(!(glyph[1][x] & 0x80));
+        }
+    }
     // Check the page order and the full set of large clock glyphs.
     static_assert(sizeof(clockFont) == 864);
     const char glyphs[] = "0123456789:-";
@@ -872,7 +882,7 @@ void displayTests() {
             assert(memcmp(pixels, clockFont[prev], sizeof(pixels)));
     }
     checkClock("--:--");
-    assert(!memcmp(screen[2], "-30 dB             W8", 21));
+    assert(!memcmp(screen[2], "-30 dB          W8", 18));
     simulatedTime = 1774745999;
     refresh();
     checkClock("01:59");
@@ -887,7 +897,7 @@ void displayTests() {
     muted = true;
     playback = Playback::Buffering;
     refresh();
-    assert(!memcmp(screen[2], "Stumm   02:00      W8", 21));
+    assert(!memcmp(screen[2], "Stumm   02:00   W8", 18));
     assert(!memcmp(screen[4], "Laden", 5));
     muted = false;
     playback = Playback::Playing;
@@ -909,6 +919,11 @@ void displayTests() {
     refresh();
     checkClock("02:01");
     assert(writes == beforeMinute + 4);
+    showTitles = true;
+    strcpy(title, "1234567890123456789 - abcdefghijklmnopqrs");
+    refresh();
+    assert(!memcmp(screen[4], "123456789012345678", 18));
+    assert(!memcmp(screen[6], "abcdefghijklmnopqr", 18));
 }
 
 void startupTests() {
