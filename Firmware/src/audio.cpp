@@ -60,9 +60,6 @@ const uint16_t gains[MaxVolume + 1] PROGMEM = {
 int volume = 30;
 int gain = pgm_read_word(&gains[volume]);
 
-int16_t scaleSample(int16_t sample) {
-    return (sample * gain + 16384) >> 15;
-}
 } // namespace
 
 SubbandFilter subbandFilter{};
@@ -297,18 +294,19 @@ struct Headers {
 // input array on HTTP 200 or local playback, and the parser again on stop.
 union Scratch {
     Headers headers;
-    uint8_t input[1536];
+    uint8_t input[MAD_BUFFER_INPUT];
 } scratch{};
 static_assert(sizeof(Headers) <= sizeof(scratch.input), "HTTP scratch grew");
 
 /// Aligned libmad scratch arrays placed in the extra IRAM.
 struct Workspace {
-    mad_fixed_t subbands[2][36][32];
+    mad_granule subbands[2][2];
     mad_fixed_t overlap[2][32][18];
-    mad_fixed_t spectral[576 * 2];
+    mad_fixed_t spectral[576];
+    mad_filter left;
     mad_filter right;
 };
-static_assert(sizeof(Workspace) == 20480, "Unexpected decoder word size");
+static_assert(sizeof(Workspace) == 20224, "Unexpected decoder word size");
 
 /// MP3 frame and synthesis state retained across audio passes.
 /// Direct libmad calls let the decoder wait for buffered data when the stream stalls.
@@ -357,6 +355,7 @@ struct Decoder {
         frame.sbsample = work->subbands;
         frame.overlap = work->overlap;
         frame.xr_raw = work->spectral;
+        synth.left = &work->left;
         synth.right = &work->right;
 #ifdef ARDUINO
         // Export the configured workspace size to the ELF post-link check.
@@ -454,20 +453,15 @@ struct Decoder {
                 }
                 if (subbandFilter.active) {
                     for (int ch = 0; ch < MAD_NCHANNELS(&frame.header); ++ch)
-                        subbandFilter.apply(frame.sbsample[ch][block]);
+                        subbandFilter.apply(frame.sbsample[ch][block / 18].sb[block % 18]);
                 }
                 mad_synth_frame_onens(&synth, &frame, block++);
                 sample = 0;
             }
-            auto &pcm = synth.pcm;
-            int16_t pair[2] = {0, 0};
-            if (!muted || playback == Playback::TestMp3) {
-                pair[0] = pcm.samples[0][sample];
-                pair[1] = pcm.samples[pcm.channels == 1 ? 0 : 1][sample];
-            }
-            if (!clock.write(output, scaleSample(pair[0]), scaleSample(pair[1]), measurements.pairs)) {
-                return;
-            }
+            uint32_t *dest;
+            const unsigned room = radioDmaWriteSpan(&dest);
+            if (!room) return;
+            const auto &pcm = synth.pcm;
             if (sample == 0) {
                 const uint32_t nowUs = micros();
                 if (lastBlockUs) {
@@ -475,10 +469,13 @@ struct Decoder {
                                                           nowUs - lastBlockUs);
                 }
                 lastBlockUs = nowUs;
-            } else if (sample == 1) {
-                compareByteOrder(pcm.samples[0][0], pcm.samples[0][sample]);
+                compareByteOrder(pcm.samples[0][0], pcm.samples[0][1]);
             }
-            ++sample;
+            const int level = muted && playback != Playback::TestMp3 ? 0 : gain;
+            const unsigned written = clock.render(dest, room, pcm.samples[0],
+                pcm.samples[pcm.channels == 1 ? 0 : 1], pcm.length, sample, level);
+            radioDmaCommit(written);
+            measurements.pairs += written;
         }
     }
 };
@@ -774,7 +771,7 @@ void playChannelTest() {
             const unsigned sample = position % slot;
             if (sample < duration) {
                 // Advance by 1, 2 or 4 table entries for 500, 1000 and 2000 Hz.
-                pair[channel] = scaleSample(sineSample((sample << tone) % 96));
+                pair[channel] = SampleClock::scale(sineSample((sample << tone) % 96), gain);
             }
         }
         if (!output.ConsumeSample(pair)) {

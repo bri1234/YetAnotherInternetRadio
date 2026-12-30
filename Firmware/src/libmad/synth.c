@@ -72,7 +72,7 @@ void mad_synth_mute(struct mad_synth *synth) {
     stackenter(__FUNCTION__, __FILE__, __LINE__);
 
     for (ch = 0; ch < 2; ++ch) {
-        mad_filter *filter = ch ? synth->right : &synth->left;
+        mad_filter *filter = ch ? synth->right : synth->left;
         for (s = 0; s < 16; ++s) {
             for (v = 0; v < 8; ++v) {
                 (*filter)[0][0][s][v] = (*filter)[0][1][s][v] =
@@ -140,7 +140,8 @@ void mad_synth_mute(struct mad_synth *synth) {
     DESCRIPTION:	perform fast in[32]->out[32] DCT
 */
 static
-void dct32(mad_fixed_t const in[32], unsigned int slot,
+/* Keep the synthesis functions separate for the flash placement check. */
+__attribute__((noinline)) void dct32(mad_fixed_t const in[32], unsigned int slot,
            mad_fixed_t lo[16][8], mad_fixed_t hi[16][8]) {
     mad_fixed_t t0,   t1,   t2,   t3,   t4,   t5,   t6,   t7;
     mad_fixed_t t8,   t9,   t10,  t11,  t12,  t13,  t14,  t15;
@@ -583,7 +584,7 @@ enum mad_flow synth_full(struct mad_synth *synth, struct mad_frame const *frame,
     unsigned int phase, ch, s, sb, pe, po;
     int16_t *pcm1, *pcm2;
     mad_fixed_t (*filter)[2][2][16][8];
-    mad_fixed_t const(*sbsample)[36][32];
+    mad_granule const *sbsample;
     register mad_fixed_t (*fe)[8], (*fx)[8], (*fo)[8];
     register mad_fixed_t const(*Dptr)[32], *ptr;
     register mad_fixed64hi_t hi;
@@ -592,13 +593,13 @@ enum mad_flow synth_full(struct mad_synth *synth, struct mad_frame const *frame,
 
     for (unsigned int start = startns; start < endns; start ++) {
         for (ch = 0; ch < nch; ++ch) {
-            sbsample = &frame->sbsample[ch];
-            filter   = ch ? synth->right : &synth->left;
+            sbsample = frame->sbsample[ch];
+            filter   = ch ? synth->right : synth->left;
             phase    = (synth->phase + start) % 16;
             pcm1     = synth->pcm.samples[ch];// + start * 32;
 
             for (s = start; s <= start; ++s) {
-                dct32((*sbsample)[s], phase >> 1,
+                dct32(sbsample[s / 18].sb[s % 18], phase >> 1,
                       (*filter)[0][phase & 1], (*filter)[1][phase & 1]);
 
                 pe = phase & ~1;
@@ -721,155 +722,6 @@ enum mad_flow synth_full(struct mad_synth *synth, struct mad_frame const *frame,
 # endif
 
 /*
-    NAME:	synth->half()
-    DESCRIPTION:	perform half frequency PCM synthesis
-*/
-static
-enum mad_flow synth_half(struct mad_synth *synth, struct mad_frame const *frame,
-                         unsigned int nch, unsigned int startns, unsigned int endns,
-                         enum mad_flow(*output_func)(void *s, struct mad_header const *, struct mad_pcm *), void *cbdata) {
-    unsigned int phase, ch, s, sb, pe, po;
-    int16_t *pcm1, *pcm2;
-    mad_fixed_t (*filter)[2][2][16][8];
-    mad_fixed_t const(*sbsample)[36][32];
-    register mad_fixed_t (*fe)[8], (*fx)[8], (*fo)[8];
-    register mad_fixed_t const(*Dptr)[32], *ptr;
-    register mad_fixed64hi_t hi;
-    register mad_fixed64lo_t lo;
-    stackenter(__FUNCTION__, __FILE__, __LINE__);
-    for (unsigned int start = startns; start < endns; start ++) {
-        for (ch = 0; ch < nch; ++ch) {
-            sbsample = &frame->sbsample[ch];
-            filter   = ch ? synth->right : &synth->left;
-            phase    = (synth->phase + start) % 16;
-            pcm1     = synth->pcm.samples[ch];// + start * 32;
-
-            for (s = start; s <= start; ++s) {
-                dct32((*sbsample)[s], phase >> 1,
-                      (*filter)[0][phase & 1], (*filter)[1][phase & 1]);
-
-                pe = phase & ~1;
-                po = ((phase - 1) & 0xf) | 1;
-
-                /* calculate 16 samples */
-
-                fe = &(*filter)[0][ phase & 1][0];
-                fx = &(*filter)[0][~phase & 1][0];
-                fo = &(*filter)[1][~phase & 1][0];
-
-                Dptr = &D[0];
-
-                ptr = *Dptr + po;
-                ML0(hi, lo, (*fx)[0], ptr[ 0]);
-                MLA(hi, lo, (*fx)[1], ptr[14]);
-                MLA(hi, lo, (*fx)[2], ptr[12]);
-                MLA(hi, lo, (*fx)[3], ptr[10]);
-                MLA(hi, lo, (*fx)[4], ptr[ 8]);
-                MLA(hi, lo, (*fx)[5], ptr[ 6]);
-                MLA(hi, lo, (*fx)[6], ptr[ 4]);
-                MLA(hi, lo, (*fx)[7], ptr[ 2]);
-                MLN(hi, lo);
-
-                ptr = *Dptr + pe;
-                MLA(hi, lo, (*fe)[0], ptr[ 0]);
-                MLA(hi, lo, (*fe)[1], ptr[14]);
-                MLA(hi, lo, (*fe)[2], ptr[12]);
-                MLA(hi, lo, (*fe)[3], ptr[10]);
-                MLA(hi, lo, (*fe)[4], ptr[ 8]);
-                MLA(hi, lo, (*fe)[5], ptr[ 6]);
-                MLA(hi, lo, (*fe)[6], ptr[ 4]);
-                MLA(hi, lo, (*fe)[7], ptr[ 2]);
-
-                *pcm1++ = scale(SHIFT(MLZ(hi, lo)));
-
-                pcm2 = pcm1 + 14;
-
-                for (sb = 1; sb < 16; ++sb) {
-                    ++fe;
-                    ++Dptr;
-
-                    /* D[32 - sb][i] == -D[sb][31 - i] */
-
-                    if (!(sb & 1)) {
-                        ptr = *Dptr + po;
-                        ML0(hi, lo, (*fo)[0], ptr[ 0]);
-                        MLA(hi, lo, (*fo)[1], ptr[14]);
-                        MLA(hi, lo, (*fo)[2], ptr[12]);
-                        MLA(hi, lo, (*fo)[3], ptr[10]);
-                        MLA(hi, lo, (*fo)[4], ptr[ 8]);
-                        MLA(hi, lo, (*fo)[5], ptr[ 6]);
-                        MLA(hi, lo, (*fo)[6], ptr[ 4]);
-                        MLA(hi, lo, (*fo)[7], ptr[ 2]);
-                        MLN(hi, lo);
-
-                        ptr = *Dptr + pe;
-                        MLA(hi, lo, (*fe)[7], ptr[ 2]);
-                        MLA(hi, lo, (*fe)[6], ptr[ 4]);
-                        MLA(hi, lo, (*fe)[5], ptr[ 6]);
-                        MLA(hi, lo, (*fe)[4], ptr[ 8]);
-                        MLA(hi, lo, (*fe)[3], ptr[10]);
-                        MLA(hi, lo, (*fe)[2], ptr[12]);
-                        MLA(hi, lo, (*fe)[1], ptr[14]);
-                        MLA(hi, lo, (*fe)[0], ptr[ 0]);
-
-                        *pcm1++ = scale(SHIFT(MLZ(hi, lo)));
-
-                        ptr = *Dptr - po;
-                        ML0(hi, lo, (*fo)[7], ptr[31 -  2]);
-                        MLA(hi, lo, (*fo)[6], ptr[31 -  4]);
-                        MLA(hi, lo, (*fo)[5], ptr[31 -  6]);
-                        MLA(hi, lo, (*fo)[4], ptr[31 -  8]);
-                        MLA(hi, lo, (*fo)[3], ptr[31 - 10]);
-                        MLA(hi, lo, (*fo)[2], ptr[31 - 12]);
-                        MLA(hi, lo, (*fo)[1], ptr[31 - 14]);
-                        MLA(hi, lo, (*fo)[0], ptr[31 - 16]);
-
-                        ptr = *Dptr - pe;
-                        MLA(hi, lo, (*fe)[0], ptr[31 - 16]);
-                        MLA(hi, lo, (*fe)[1], ptr[31 - 14]);
-                        MLA(hi, lo, (*fe)[2], ptr[31 - 12]);
-                        MLA(hi, lo, (*fe)[3], ptr[31 - 10]);
-                        MLA(hi, lo, (*fe)[4], ptr[31 -  8]);
-                        MLA(hi, lo, (*fe)[5], ptr[31 -  6]);
-                        MLA(hi, lo, (*fe)[6], ptr[31 -  4]);
-                        MLA(hi, lo, (*fe)[7], ptr[31 -  2]);
-
-                        *pcm2-- = scale(SHIFT(MLZ(hi, lo)));
-                    }
-
-                    ++fo;
-                }
-
-                ++Dptr;
-
-                ptr = *Dptr + po;
-                ML0(hi, lo, (*fo)[0], ptr[ 0]);
-                MLA(hi, lo, (*fo)[1], ptr[14]);
-                MLA(hi, lo, (*fo)[2], ptr[12]);
-                MLA(hi, lo, (*fo)[3], ptr[10]);
-                MLA(hi, lo, (*fo)[4], ptr[ 8]);
-                MLA(hi, lo, (*fo)[5], ptr[ 6]);
-                MLA(hi, lo, (*fo)[6], ptr[ 4]);
-                MLA(hi, lo, (*fo)[7], ptr[ 2]);
-
-                *pcm1 = scale(SHIFT(-MLZ(hi, lo)));
-                pcm1 += 8;
-
-                phase = (phase + 1) % 16;
-
-            }
-        }
-        if (output_func) {
-            enum mad_flow ret = output_func(cbdata, &frame->header, &synth->pcm);
-            if (ret != MAD_FLOW_CONTINUE) {
-                return ret;
-            }
-        }
-    }
-    return MAD_FLOW_CONTINUE;
-}
-
-/*
     NAME:	synth->frame()
     DESCRIPTION:	perform PCM synthesis of frame subband samples
 */
@@ -877,7 +729,6 @@ enum mad_flow mad_synth_frame(struct mad_synth *synth, struct mad_frame const *f
 //void mad_synth_frame(struct mad_synth *synth, struct mad_frame const *frame)
 {
     unsigned int nch, ns;
-    enum mad_flow(*synth_frame)(struct mad_synth *, struct mad_frame const *, unsigned int, unsigned int, unsigned int, enum mad_flow(*output_func)(void *, const struct mad_header *, struct mad_pcm *), void *);
 
     nch = MAD_NCHANNELS(&frame->header);
     ns  = MAD_NSBSAMPLES(&frame->header);
@@ -886,16 +737,7 @@ enum mad_flow mad_synth_frame(struct mad_synth *synth, struct mad_frame const *f
     synth->pcm.channels   = nch;
     synth->pcm.length     = 32;// * ns;
 
-    synth_frame = synth_full;
-
-    if (frame->options & MAD_OPTION_HALFSAMPLERATE) {
-        synth->pcm.samplerate /= 2;
-        synth->pcm.length     /= 2;
-
-        synth_frame = synth_half;
-    }
-
-    enum mad_flow ret = synth_frame(synth, frame, nch, 0, ns, output_func, cbdata);
+    enum mad_flow ret = synth_full(synth, frame, nch, 0, ns, output_func, cbdata);
 
     synth->phase = (synth->phase + ns) % 16;
 
@@ -906,7 +748,6 @@ enum mad_flow mad_synth_frame(struct mad_synth *synth, struct mad_frame const *f
 // Up to caller to increment synth->phase, only call proper # of ns
 enum mad_flow mad_synth_frame_onens(struct mad_synth *synth, struct mad_frame const *frame, unsigned int ns) {
     unsigned int nch; //, ns;
-    enum mad_flow(*synth_frame)(struct mad_synth *, struct mad_frame const *, unsigned int, unsigned int, unsigned int, enum mad_flow(*output_func)(void *, const struct mad_header *, struct mad_pcm *), void *);
 
     nch = MAD_NCHANNELS(&frame->header);
     //  ns  = MAD_NSBSAMPLES(&frame->header);
@@ -915,15 +756,7 @@ enum mad_flow mad_synth_frame_onens(struct mad_synth *synth, struct mad_frame co
     synth->pcm.channels   = nch;
     synth->pcm.length     = 32;// * ns;
 
-    synth_frame = synth_full;
-
-    if (frame->options & MAD_OPTION_HALFSAMPLERATE) {
-        synth->pcm.samplerate /= 2;
-        synth->pcm.length     /= 2;
-
-        synth_frame = synth_half;
-    }
-    enum mad_flow ret = synth_frame(synth, frame, nch, ns, ns + 1, NULL, NULL);
+    enum mad_flow ret = synth_full(synth, frame, nch, ns, ns + 1, NULL, NULL);
 
     if (ns == MAD_NSBSAMPLES(&frame->header) - 1) {
         synth->phase = (synth->phase + MAD_NSBSAMPLES(&frame->header)) % 16;

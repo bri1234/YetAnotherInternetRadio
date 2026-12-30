@@ -287,9 +287,8 @@ static void i2s_slc_end(){
   dmaStarted = false;
 }
 
-// These routines push a single, 32-bit sample to the I2S buffers. Call at (on average)
-// at least the current sample rate.
-static bool _i2s_write_sample(uint32_t sample, bool nb) {
+// Single samples and MP3 blocks share descriptor acquisition and diagnostics.
+static bool prepareTx(bool nb) {
   if (!tx) {
     return false;
   }
@@ -319,6 +318,21 @@ static bool _i2s_write_sample(uint32_t sample, bool nb) {
     ETS_SLC_INTR_ENABLE();
     tx->curr_slc_buf_pos=0;
   }
+  return true;
+}
+
+unsigned radioDmaWriteSpan(uint32_t **dest) {
+  if (!prepareTx(true)) return 0;
+  *dest = tx->curr_slc_buf + tx->curr_slc_buf_pos;
+  return SLC_BUF_LEN - tx->curr_slc_buf_pos;
+}
+
+void radioDmaCommit(unsigned count) {
+  tx->curr_slc_buf_pos += count;
+}
+
+static bool _i2s_write_sample(uint32_t sample, bool nb) {
+  if (!prepareTx(nb)) return false;
   tx->curr_slc_buf[tx->curr_slc_buf_pos++]=sample;
   return true;
 }
@@ -345,38 +359,7 @@ static uint16_t _i2s_write_buffer(const int16_t *frames, uint16_t frame_count, b
 
     while(frame_count>0) {
 
-        // make sure we have room in the current buffer
-        if (tx->curr_slc_buf_pos==SLC_BUF_LEN || tx->curr_slc_buf==NULL) {
-            // no room in the current buffer? if there are no buffers available then exit
-            if (tx->slc_queue_len == 0)
-            {
-                if (nb) {
-                    // if nonblocking just return the number of frames written so far
-                    break;
-                }
-                else {
-                    while (1) {
-                        if (tx->slc_queue_len > 0) {
-                          break;
-                        } else {
-                          optimistic_yield(10000);
-                        }
-                    }
-                }
-            }
-
-            // get a new buffer
-            ETS_SLC_INTR_DISABLE();
-            tx->curr_slc_buf = (uint32_t *)i2s_slc_queue_next_item(tx);
-    {
-      const uint8_t queued = SLC_BUF_CNT - 1 - tx->slc_queue_len;
-      if (queued > radioDmaMax) radioDmaMax = queued;
-      if (queued < radioDmaMin) radioDmaMin = queued;
-      dmaStarted = true;
-    }
-            ETS_SLC_INTR_ENABLE();
-            tx->curr_slc_buf_pos=0;
-        }
+        if (!prepareTx(nb)) break;
 
         //space available in the current buffer
         uint16_t	available = SLC_BUF_LEN - tx->curr_slc_buf_pos;

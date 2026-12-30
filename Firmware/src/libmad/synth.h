@@ -36,8 +36,8 @@ struct mad_pcm {
 typedef mad_fixed_t mad_filter[2][2][16][8];
 
 struct mad_synth {
-    /* Bind the right channel before initialization. All accesses are words. */
-    mad_filter left;
+    /* Bind both channels before initialization. All accesses are words. */
+    mad_filter *left;
     mad_filter *right;
 
     unsigned int phase;			/* current processing phase */

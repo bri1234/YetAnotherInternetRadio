@@ -345,7 +345,11 @@ the theoretical playback times for full buffers are as follows.
 [SampleClock](src/sample_clock.h) uses linear interpolation to match the
 MP3 sample clock to the actual I²S divider rate. Without this correction
 a 48 kHz stream would lose about 26 buffered bytes per second at the
-48,076.9 Hz hardware clock.
+48,076.9 Hz hardware clock. For each 32-sample synthesis block the audio
+task scales and interpolates directly into the available DMA span. The low
+16 bits carry the left channel. A full queue preserves the source index and
+fractional phase until the next pass. Direct channel tests still use
+`AudioOutputI2S::ConsumeSample()`.
 
 The project compiles [the I²S driver](src/radio_i2s.cpp) directly from source.
 It is based on the ESP8266 Arduino Core 3.1.2 driver. This TX-only driver reserves 16 DMA blocks of 96 stereo pairs each
@@ -372,14 +376,16 @@ These checks reset on a new stream and cannot detect every missing frame.
 The MP3 buffer covers network delays while the decoder keeps running.
 When the CPU is busy elsewhere, only the decoded PCM can sustain playback.
 
-Three arrays of 32-bit values used by libmad occupy spare
-[IRAM](https://arduino-esp8266.readthedocs.io/en/latest/mmu.html).
-PlatformIO compiles the [local libmad sources](src/libmad) from ESP8266Audio
-2.4.3. The public header uses [frame.h](src/libmad/frame.h) for the same
-pointer layout as the C decoder. The radio attaches all three arrays before
-initialization. The right synthesis filter also
-lives in IRAM. `embed.py` skips the dependency's duplicate libmad C files
-and verifies the required IRAM after linking (20,480 bytes).
+PlatformIO builds the [local libmad sources](src/libmad) based on ESP8266Audio
+2.4.3. The radio binds the subbands, overlap data, right spectrum and both
+synthesis filters to spare [IRAM](https://arduino-esp8266.readthedocs.io/en/latest/mmu.html)
+before initialization. The left spectrum temporarily occupies the last
+right granule. Always process the left channel first to finish reading that
+spectrum before writing the right subbands. The compressed data workspace
+retains a 511-byte reservoir plus the 1,536-byte input window and eight guard
+bytes. This build synthesizes at full sample rate and skips frame duration
+calculation. `embed.py` excludes the dependency's duplicate decoder and
+checks the required IRAM after linking (20,224 bytes).
 
 The MP3 decoder, HTTP transport state and MP3 ring storage are static.
 The local MP3 diagnostic uses the first 3 KiB of the same ring storage.
@@ -419,18 +425,34 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 76,256 of 81,920 bytes of static RAM and 432,143 of
-1,044,464 bytes of program space. The decoder uses 20,480 of the 21,504
+The SSD1315 build uses 73,688 of 81,920 bytes of static RAM and 430,247 of
+1,044,464 bytes of program space. The decoder uses 20,224 of the 21,504
 bytes of spare IRAM.
 
-Run `./test/run.sh` from `Firmware` on Linux with g++ and the address and
+Run `./test/run.sh` from `Firmware` on Linux with gcc, g++ and the address and
 undefined behavior sanitizers. The tests compile the actual button, station, web, display
 and audio modules. A simulated panel records character updates. Simulated NOR flash, sockets, a simulated clock, synthetic
 decoder output and simulated I²S exercise recovery logic. The tests cover
 flash I/O failures, journal rotation, backup fallback, interrupted replacement, corrupt readback,
 maximum list size, slow requests, redirects, TCP timeouts, timer rollover
-and invalid streams. They cannot validate flash hardware, real Wi-Fi, decoder
-performance or DMA timing.
+and invalid streams. The block output test checks packed stereo words across
+partial DMA writes and divider errors in both directions. A separate C test
+runs the real libmad decoder on four local MP3 frames, compares a PCM checksum
+with the previous decoder, and checks invalid reservoir and frame lengths.
+PC tests cannot validate flash hardware, real Wi-Fi or DMA timing.
+
+On the 160 MHz NodeMCU, the eight-second local 48 kHz MP3 test gave the
+following one-second timing samples before and after the changes. The active
+EQ used −1, −2 and −3 dB to exercise every band. Each run completed 334 frames
+with zero decoder errors and zero empty DMA interrupts.
+
+| Setting | Audio pump before | Audio pump after | Main loop before | Main loop after |
+|---|---:|---:|---:|---:|
+| EQ off | 63% | 53–54% | 81% | 83% |
+| EQ on | 70% | 55% | 85% | 83% |
+
+These short measurements include the entire audio path. Frame decoding alone
+took 15–16% before and 15% after the changes.
 
 Run `python3 test/browser.py` with Python Playwright and its Chromium browser
 installed to check TSV export, invalid imports, confirmation and saving.

@@ -60,9 +60,13 @@ struct mad_header {
 
     int flags;				/* flags (see below) */
     int private_bits;			/* private bits (see below) */
-
-    mad_timer_t duration;			/* audio playing time of frame */
 };
+
+/* During decoding the unused final right granule holds the left spectrum. */
+typedef union {
+    mad_fixed_t sb[18][32];
+    mad_fixed_t xr[576];
+} mad_granule;
 
 struct mad_frame {
     struct mad_header header;		/* MPEG audio header */
@@ -70,10 +74,10 @@ struct mad_frame {
     int options;				/* decoding options (from stream) */
 
     /* Radio: bind these arrays to the IRAM workspace before mad_frame_init. */
-    mad_fixed_t (*sbsample)[36][32];	/* synthesis subband filter samples */
+    mad_granule (*sbsample)[2];	/* synthesis subband filter samples */
     mad_fixed_t (*overlap)[32][18];	/* Layer III block overlap data */
 
-    mad_fixed_t *xr_raw;
+    mad_fixed_t *xr_raw;   /* 576 words for the right spectrum */
 };
 
 # define MAD_NCHANNELS(header)		((header)->mode ? 2 : 1)

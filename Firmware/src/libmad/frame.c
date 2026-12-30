@@ -89,8 +89,6 @@ void mad_header_init(struct mad_header *header) {
 
     header->flags          = 0;
     header->private_bits   = 0;
-
-    header->duration       = mad_timer_zero;
 }
 
 /*
@@ -379,10 +377,6 @@ sync:
         goto fail;
     }
 
-    /* calculate frame duration */
-    mad_timer_set(&header->duration, 0,
-                  32 * MAD_NSBSAMPLES(header), header->samplerate);
-
     /* calculate free bit rate */
     if (header->bitrate == 0) {
         if ((stream->freerate == 0 || !stream->sync ||
@@ -502,8 +496,8 @@ void mad_frame_mute(struct mad_frame *frame) {
 
     for (s = 0; s < 36; ++s) {
         for (sb = 0; sb < 32; ++sb) {
-            frame->sbsample[0][s][sb] =
-                frame->sbsample[1][s][sb] = 0;
+            frame->sbsample[0][s / 18].sb[s % 18][sb] =
+                frame->sbsample[1][s / 18].sb[s % 18][sb] = 0;
         }
     }
 

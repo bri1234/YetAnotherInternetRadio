@@ -473,24 +473,56 @@ void fifoTests() {
     tcp.stop();
 }
 
-void clockTests() {
-    struct Sink {
-        bool busy = true;
-        bool ConsumeSample(int16_t *pair) {
-            busy = !busy;
-            if (busy) return false;
-            assert(pair[0] == -32768 && pair[1] == 32767);
-            return true;
+void gainTests() {
+    for (int level = -12; level <= 12; ++level) {
+        SubbandFilter eq;
+        eq.configure({true, {int8_t(level), 0, -12}});
+        int32_t x[32], original[32];
+        for (int i = 0; i < 32; ++i) {
+            const int32_t edge[] = {INT32_MIN, INT32_MAX, -32769, -1, 0, 32767, 32768};
+            x[i] = original[i] = edge[i % 7];
         }
-    } sink;
-    // Include both directions of divider error and a full DMA queue on retries.
+        eq.apply(x);
+        for (int i = 0; i < 32; ++i) {
+            const int factor = eq.gain[i == 0 ? 0 : i < 6 ? 1 : 2];
+            assert(x[i] == (int64_t(original[i]) * factor + 16384) >> 15);
+        }
+    }
+}
+
+void clockTests() {
+    // Compare DMA words with the exact source position of each output pair.
+    // Include both directions of divider error, a full queue and split blocks.
     for (unsigned rate : {44100U, 48000U}) {
         const float actual = 5000000.f / (rate == 44100 ? 114 : 104);
+        const int step = int(rate * 32768.f / actual + 0.5f);
         SampleClock clock;
         clock.begin(rate, actual);
-        uint32_t pairs = 0;
-        for (unsigned i = 0; i < rate; ++i) {
-            while (!clock.write(sink, -32768, 32767, pairs)) {}
+        unsigned pairs = 0, turn = 0;
+        auto value = [](int i) { return i % 2 ? 32767 : -32768; };
+        for (unsigned base = 0; base < rate; base += 32) {
+            int16_t l[32], r[32];
+            for (int i = 0; i < 32; ++i) {
+                l[i] = value(i);
+                r[i] = value(i + 1);
+            }
+            unsigned sample = 0, length = std::min(32U, rate - base);
+            while (sample < length) {
+                uint32_t words[32];
+                const unsigned spaces[] = {0, 1, 7, 32};
+                const unsigned room = spaces[turn++ % 4];
+                unsigned count = clock.render(words, room, l, r, length, sample, 32768);
+                assert(count <= room);
+                for (unsigned i = 0; i < count; ++i, ++pairs) {
+                    const unsigned pos = pairs * step;
+                    const int index = pos >> 15, f = pos & 32767;
+                    for (int ch = 0; ch < 2; ++ch) {
+                        int expected = (value(index + ch) * (32768 - f) +
+                                        value(index + ch + 1) * f) >> 15;
+                        assert(int16_t(words[i] >> (16 * ch)) == std::max(-32767, expected));
+                    }
+                }
+            }
         }
         assert(std::abs(double(pairs) - actual) < 2);
     }
@@ -613,8 +645,16 @@ void localTest() {
     request(start, 409);
     request("GET /audio-test HTTP/1.1\r\n\r\n", 204);
     assert(web.output.find("X-Radio-Channel: mp3") != string::npos);
-    for (int i = 0; i < 100; ++i)
+    const auto frames = measurements.frames, pairs = measurements.pairs;
+    mockDmaRoom = 0;
+    audioLoop();
+    audioLoop();
+    assert(measurements.frames == frames + 1 && measurements.pairs == pairs);
+    mockDmaRoom = 7;
+    for (int i = 1; i < 100; ++i)
         audioLoop();
+    mockDmaRoom = 32;
+    assert(measurements.pairs == pairs + 100 * 32);
     request("GET /diagnose HTTP/1.1\r\n\r\n", 200);
     assert(web.output.find("avg_decode_us=11000") != string::npos);
     assert(web.output.find("local_mp3=1") != string::npos);
@@ -782,6 +822,7 @@ int main(int argc, char **argv) {
         ESP.flash.fill(255);
         stationsBegin();
     }
+    gainTests();
     clockTests();
     fifoTests();
     startupTests();

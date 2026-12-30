@@ -11,3 +11,15 @@ done
     -fno-sanitize-recover=all -I"$tmp" -I. -I../src -include mocks.h \
     ../src/audio.cpp ../src/display.cpp ../src/buttons.cpp ../src/stations.cpp ../src/webserver.cpp regression.cpp -o "$tmp/check"
 "$tmp/check" "$@"
+
+cat > "$tmp/pgmspace.h" <<'HEADER'
+#include <stdint.h>
+#include <string.h>
+#define PROGMEM
+#define PSTR(x) x
+HEADER
+mad=../src/libmad
+"${CC:-gcc}" -std=gnu11 -O2 -g -no-pie -fsanitize=address -fwrapv -fno-strict-aliasing \
+    -I"$tmp" -I../src -I"$mad" decoder.c "$mad"/bit.c "$mad"/frame.c "$mad"/huffman.c \
+    "$mad"/layer3.c "$mad"/stream.c "$mad"/synth.c -o "$tmp/decoder"
+"$tmp/decoder"

@@ -25,7 +25,10 @@
 # include "bit.h"
 
 # define MAD_BUFFER_GUARD	8
-# define MAD_BUFFER_MDLEN	(511 + 2048 + MAD_BUFFER_GUARD)
+/* Shared with the radio input window. Keep the full Layer III reservoir. */
+# define MAD_BUFFER_INPUT       1536
+# define MAD_RESERVOIR          511
+# define MAD_BUFFER_MDLEN       (MAD_RESERVOIR + MAD_BUFFER_INPUT + MAD_BUFFER_GUARD)
 
 enum mad_error {
     MAD_ERROR_NONE	   = 0x0000,	/* no error */
@@ -82,13 +85,7 @@ struct mad_stream {
 };
 
 enum {
-    MAD_OPTION_IGNORECRC      = 0x0001,	/* ignore CRC errors */
-    MAD_OPTION_HALFSAMPLERATE = 0x0002	/* generate PCM at 1/2 sample rate */
-# if 0  /* not yet implemented */
-    MAD_OPTION_LEFTCHANNEL    = 0x0010,	/* decode left channel only */
-                                MAD_OPTION_RIGHTCHANNEL   = 0x0020,	/* decode right channel only */
-                                MAD_OPTION_SINGLECHANNEL  = 0x0030	/* combine channels */
-# endif
+    MAD_OPTION_IGNORECRC = 0x0001
 };
 
 void mad_stream_init(struct mad_stream *);

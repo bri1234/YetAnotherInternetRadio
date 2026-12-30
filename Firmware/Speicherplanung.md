@@ -17,12 +17,12 @@ Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den ges
 | I²S-Daten im DRAM | 6.144 B |
 | WLAN-RX-Beschreibungen | 16 × 20 B |
 | WLAN-TX-Wrapper | 10 × 24 B |
-| Decoder im freien IRAM | 20.480 B |
+| Decoder im freien IRAM | 20.224 B |
 | OLED-Zeichen und Änderungsmarkierungen | 84 B + 8 B |
 
 Der [SSD1315-Treiber](src/ssd1315.cpp) nutzt den Bildspeicher des Displays. Die [Schrift](src/oled_font.h) belegt 510 Byte Flash. Der ESP speichert vier Zeilen mit je 21 Zeichencodes. Pro Durchlauf überträgt er höchstens drei halbe Zeichen (18 Pixelbytes auf dem Stack). Software-I²C auf D1 und D2 kommt ohne Wire und U8g2 aus. Gegenüber dem bisherigen Standardbuild mit OLED nur während der Einrichtung sinkt der statische DRAM-Bedarf um 504 Byte.
 
-Der Build für NodeMCU mit 160 MHz belegt 76.256 von 81.920 Byte DRAM (93,1 %). Von 21.504 Byte freiem IRAM bleiben nach dem Decoder noch 1.024 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 28 Byte DRAM für die abweichende Verbindung und die Testadresse.
+Der Build für NodeMCU mit 160 MHz belegt 73.688 von 81.920 Byte DRAM (90,0 %). Von 21.504 Byte freiem IRAM bleiben nach dem Decoder noch 1.280 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 28 Byte DRAM für die abweichende Verbindung und die Testadresse.
 
 Bei 128 kbit/s werden 16.000 Byte pro Sekunde benötigt. Der MP3-Ring fasst 1.024 ms, der TCP-FIFO zusätzlich bis zu 273,75 ms. Die tatsächliche Reserve hängt vom Füllstand, der HTTP-Rahmung und den Framegrenzen ab. Für 48 kHz und 128 kbit/s benötigt libmad zum Start eines Frames mindestens 384 + 8 Byte. Bei einem blockierten Prozessor helfen nur die bereits dekodierten Samples im DMA.
 
@@ -30,7 +30,7 @@ Bei 128 kbit/s werden 16.000 Byte pro Sekunde benötigt. Der MP3-Ring fasst 1.02
 
 Für mDNS stehen ein zusätzlicher UDP-Kontrollblock und ein weiterer 144-Byte-Block zur Verfügung. Für SNTP wurde der UDP-Pool von fünf auf sechs Kontrollblöcke erweitert, um die bisherige Reserve zu erhalten. Im Kurztest mit laufender Zeitsynchronisation waren höchstens vier der sechs Blöcke belegt. Der sechste Block kostet 40 Byte. Beim Vergleich vor der Auslagerung der Scheduler-Diagnose kosteten die Zeitkonfiguration und der zusätzliche UDP-Block einschließlich Speicherausrichtung zusammen 200 Byte. SNTP nutzt außerdem einen Timer aus dem vorhandenen Pool. Die Antwortpakete und der Zustand des Responders stammen aus den festen lwIP-Pools.
 
-Der HTTP-Parser für den Audiostream teilt sich 1.536 Byte mit der Decoder-Eingabe. libmad nutzt die noch unbeschriebenen 18 × 32 Subbandwerte des aktuellen Kanals und Granules zum Umsortieren kurzer Blöcke. Der rechte Synthesefilter liegt im IRAM. Der Linkercheck in [embed.py](embed.py) prüft den Platz für den Arbeitsbereich. Placement-new startet die Objektlebensdauer in bereits reserviertem Speicher.
+Der HTTP-Parser für den Audiostream teilt sich 1.536 Byte mit der Decoder-Eingabe. libmad nutzt die noch unbeschriebenen 18 × 32 Subbandwerte des aktuellen Kanals und Granules zum Umsortieren kurzer Blöcke. Das linke Spektrum belegt bis zum Ende der Verarbeitung des linken Kanals den Platz des zweiten rechten Granules. Dadurch passen beide Synthesefilter ins IRAM. Der Datenpuffer von libmad umfasst 511 Byte Bitreservoir, 1.536 Byte für die Eingabe und 8 Byte für den Lesevorlauf. Die Firmware schreibt die PCM-Daten nach Lautstärkeregelung und Abtastratenkorrektur blockweise direkt in den DMA-Puffer. Der Linkercheck in [embed.py](embed.py) prüft den Platz für den Arbeitsbereich. Placement-new startet die Objektlebensdauer in bereits reserviertem Speicher.
 
 Der Audiopfad nutzt feste Puffer, auch für die seriellen Diagnosezeilen. Die Ausgabe verwendet lineare Interpolation mit ganzzahligem Phasenakkumulator, um die Abweichung des I²S-Taktteilers auszugleichen. Bei 48 kHz ergeben 160 MHz / (32 × 104) etwa 48.076,9 Hz. Ohne Korrektur verliert der Puffer dadurch rechnerisch rund 26 Byte pro Sekunde. Das WLAN-SDK kann weiterhin Heap anfordern, etwa bei der Netzwerksuche. Für diese Dienste bleibt eine Reserve.
 

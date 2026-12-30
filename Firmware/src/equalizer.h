@@ -42,8 +42,12 @@ struct SubbandFilter {
             const unsigned end = band == 0 ? 1 : band == 1 ? 6 : 32;
             const int32_t factor = gain[band];
             if (factor != 32768) {
-                for (unsigned i = start; i < end; ++i)
-                    samples[i] = (int64_t(samples[i]) * factor + 16384) >> 15;
+                // Split x into signed high bits and a positive Q15 remainder.
+                // Both products fit in int32_t, including INT32_MIN at unity.
+                for (unsigned i = start; i < end; ++i) {
+                    const int32_t x = samples[i];
+                    samples[i] = (x >> 15) * factor + (((x & 32767) * factor + 16384) >> 15);
+                }
             }
             start = end;
         }

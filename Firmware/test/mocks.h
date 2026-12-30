@@ -96,17 +96,21 @@ struct Connection {
 };
 inline Connection web, streamSocket;
 // The decoder and DMA are stand-ins. Only a synthetic sync word succeeds.
-constexpr size_t MAD_BUFFER_GUARD = 8;
+constexpr size_t MAD_BUFFER_GUARD = 8, MAD_BUFFER_INPUT = 1536;
 using mad_fixed_t = int32_t;
+struct mad_granule {
+    mad_fixed_t sb[18][32];
+};
 struct mad_frame {
-    mad_fixed_t (*sbsample)[36][32], (*overlap)[32][18], *xr_raw;
+    mad_granule (*sbsample)[2];
+    mad_fixed_t (*overlap)[32][18], *xr_raw;
     struct {
         int samplerate;
     } header;
 };
 using mad_filter = mad_fixed_t[2][2][16][8];
 struct mad_synth {
-    mad_filter *right;
+    mad_filter *left, *right;
     struct {
         unsigned length, channels;
         int16_t samples[2][32];
@@ -134,7 +138,8 @@ inline int mad_frame_decode(mad_frame *f, mad_stream *s) {
 #define MAD_NCHANNELS(h) 2
 #define MAD_NSBSAMPLES(h) 1
 inline void mad_synth_frame_onens(mad_synth *s, mad_frame *, unsigned) {
-    s->pcm.length = 1;
+    s->pcm.channels = 2;
+    s->pcm.length = 32;
 }
 alignas(8) inline uint8_t MMU_SEC_HEAP[20480];
 #define MMU_SEC_HEAP_SIZE sizeof(MMU_SEC_HEAP)
@@ -154,3 +159,12 @@ struct AudioOutputI2S {
         return !acceptSample || acceptSample(pair);
     }
 };
+inline unsigned mockDmaRoom = 32;
+extern "C" inline unsigned radioDmaWriteSpan(uint32_t **dest) {
+    static uint32_t words[32];
+    *dest = words;
+    return mockDmaRoom;
+}
+extern "C" inline void radioDmaCommit(unsigned count) {
+    assert(count <= mockDmaRoom);
+}

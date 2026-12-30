@@ -1372,7 +1372,7 @@ enum mad_error III_reorder(mad_fixed_t xr[576], struct channel const *channel,
     DESCRIPTION:	perform joint stereo processing on a granule
 */
 static
-enum mad_error III_stereo(mad_fixed_t xr[2][576],
+enum mad_error III_stereo(mad_fixed_t *xr[2],
                           struct granule const *granule,
                           struct mad_header *header,
                           unsigned int const *sfbwidth) {
@@ -2219,9 +2219,6 @@ void III_imdct_s(mad_fixed_t const X[18], mad_fixed_t z[36]) {
     int w, i;
     register mad_fixed64hi_t hi;
     register mad_fixed64lo_t lo;
-    // MAD_F_MLA may produce non-32b aligned reads, so copy from progmem to stack and work from there...
-    mad_fixed_t imdct_s_lcl[6][6];
-    memcpy_P(imdct_s_lcl, imdct_s, sizeof(imdct_s));
     stackenter(__FUNCTION__, __FILE__, __LINE__);
 
     /* IMDCT */
@@ -2229,9 +2226,7 @@ void III_imdct_s(mad_fixed_t const X[18], mad_fixed_t z[36]) {
     yptr = &y[0];
 
     for (w = 0; w < 3; ++w) {
-        register mad_fixed_t (*s)[6];
-
-        s = imdct_s_lcl;
+        const mad_fixed_t (*s)[6] = imdct_s;
 
         for (i = 0; i < 3; ++i) {
             MAD_F_ML0(hi, lo, X[0], (*s)[0]);
@@ -2420,14 +2415,11 @@ static
 enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
                           struct sideinfo *si, unsigned int nch) {
     struct mad_header *header = &frame->header;
-    mad_fixed_t *xr[2]; // Moved from stack to dynheap
-    //  mad_fixed_t *xr_raw; // [2][576]
     unsigned int sfreqi, ngr, gr;
-    //  xr_raw = (mad_fixed_t*)malloc(sizeof(mad_fixed_t) * 2 * 576);
-    //  if (!xr_raw)
-    //    return MAD_ERROR_NOMEM;
-    xr[0] = frame->xr_raw; //xr_raw;
-    xr[1] = frame->xr_raw + 576; //xr_raw + 576;
+    /* Process left before right. Once left overlap-add finishes, its spectrum
+       is dead and the final right granule may overwrite it, even for short
+       blocks using that granule as reorder scratch. */
+    mad_fixed_t *xr[2] = { frame->sbsample[1][1].xr, frame->xr_raw };
 
     stackenter(__FUNCTION__, __FILE__, __LINE__);
     {
@@ -2479,7 +2471,6 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
 
             error = III_huffdecode(ptr, xr[ch], channel, sfbwidth[ch], part2_length);
             if (error) {
-                //        free(xr_raw);
                 return error;
             }
         }
@@ -2487,10 +2478,8 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
         /* joint stereo processing */
 
         if (header->mode == MAD_MODE_JOINT_STEREO && header->mode_extension) {
-            // (void*) below just to get rid of warning about passing in a * and not a [2][576]
-            error = III_stereo((void*)frame->xr_raw, granule, header, sfbwidth[0]);
+            error = III_stereo(xr, granule, header, sfbwidth[0]);
             if (error) {
-                //        free(xr_raw);
                 return error;
             }
         }
@@ -2499,7 +2488,7 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
 
         for (ch = 0; ch < nch; ++ch) {
             struct channel const *channel = &granule->ch[ch];
-            mad_fixed_t (*sample)[32] = &frame->sbsample[ch][18 * gr];
+            mad_fixed_t (*sample)[32] = frame->sbsample[ch][gr].sb;
             unsigned int sb, l, i, sblimit;
             mad_fixed_t output[36];
 
@@ -2508,7 +2497,6 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
                    Overlap-add writes all 576 words after reordering. */
                 error = III_reorder(xr[ch], channel, sfbwidth[ch], sample);
                 if (error) {
-                    //          free(xr_raw);
                     return error;
                 }
 
@@ -2598,7 +2586,6 @@ enum mad_error III_decode(struct mad_bitptr *ptr, struct mad_frame *frame,
         }
     }
 
-    //  free(xr_raw);
     return MAD_ERROR_NONE;
 }
 
@@ -2621,6 +2608,12 @@ int mad_layer_III(struct mad_stream *stream, struct mad_frame *frame) {
     si_len = (header->flags & MAD_FLAG_LSF_EXT) ?
              (nch == 1 ? 9 : 17) : (nch == 1 ? 17 : 32);
 
+    if (stream->md_len > MAD_RESERVOIR ||
+        stream->next_frame - stream->this_frame > MAD_BUFFER_INPUT) {
+        stream->error = MAD_ERROR_BADFRAMELEN;
+        stream->md_len = 0;
+        return -1;
+    }
     /* check frame sanity */
 
     if (stream->next_frame - mad_bit_nextbyte(&stream->ptr) <
@@ -2704,9 +2697,7 @@ int mad_layer_III(struct mad_stream *stream, struct mad_frame *frame) {
                          stream->main_data + stream->md_len - si.main_data_begin);
 
             if (md_len > si.main_data_begin) {
-                assert(stream->md_len + md_len -
-                       si.main_data_begin <= MAD_BUFFER_MDLEN);
-
+                /* md_len - main_data_begin is bounded by the checked frame size. */
                 memcpy(stream->main_data + stream->md_len,
                        mad_bit_nextbyte(&stream->ptr),
                        frame_used = md_len - si.main_data_begin);
@@ -2717,6 +2708,10 @@ int mad_layer_III(struct mad_stream *stream, struct mad_frame *frame) {
 
     frame_free = frame_space - frame_used;
 
+    if (result == 0 && data_bitlen > md_len * CHAR_BIT) {
+        stream->error = MAD_ERROR_BADFRAMELEN;
+        result = -1;
+    }
     /* decode main_data */
 
     if (result == 0) {
