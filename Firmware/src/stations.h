@@ -14,6 +14,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "equalizer.h"
 
 constexpr size_t MaxStations = 50;
 constexpr size_t MaxName = 64;
@@ -28,6 +29,12 @@ struct Station {
 extern Station station;
 extern uint8_t stationCount, stationNumber;
 extern bool english;
+/// Two bits per pin (D3, D5, D6, D7), low bits first. Actions are
+/// 0 previous, 1 next, 2 louder, 3 quieter.
+constexpr uint8_t DefaultButtons = 0 | (3 << 2) | (2 << 4) | (1 << 6);
+extern uint8_t buttonMap;
+bool validButtonMap(uint8_t map);
+bool setButtonMap(uint8_t map);
 extern bool storageOK;
 enum class ListState { Normal, Backup, Damaged };
 extern ListState listState;

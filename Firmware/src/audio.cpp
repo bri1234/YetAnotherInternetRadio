@@ -46,6 +46,50 @@ size_t lowWater = StreamBufferBytes;
 #endif
 
 namespace {
+// Q15 amplitude, rounded from 32768 * 10^((level - 60) / 20).
+// The library's built-in gain has only six fractional bits.
+const uint16_t gains[MaxVolume + 1] PROGMEM = {
+    0, 37, 41, 46, 52, 58, 65, 73, 82, 92,
+    104, 116, 130, 146, 164, 184, 207, 232, 260, 292,
+    328, 368, 413, 463, 519, 583, 654, 734, 823, 924,
+    1036, 1163, 1305, 1464, 1642, 1843, 2068, 2320, 2603, 2920,
+    3277, 3677, 4125, 4629, 5193, 5827, 6538, 7336, 8231, 9235,
+    10362, 11627, 13045, 14637, 16423, 18427, 20675, 23198, 26029, 29205,
+    32768,
+};
+int volume = 30;
+int gain = pgm_read_word(&gains[volume]);
+
+int16_t scaleSample(int16_t sample) {
+    return (sample * gain + 16384) >> 15;
+}
+} // namespace
+
+SubbandFilter subbandFilter{};
+
+void SubbandFilter::configure(const Equalizer &settings) {
+    // Normalize positive boosts before synthesis. Reuse the volume Q15 table.
+    int peak = 0;
+    for (int db : settings.db) if (db > peak) peak = db;
+    active = false;
+    for (unsigned i = 0; i < 3; ++i) {
+        gain[i] = pgm_read_word(&gains[MaxVolume + settings.db[i] - peak]);
+        if (settings.enabled && gain[i] != 32768) active = true;
+    }
+}
+
+int volumeLevel() {
+    return volume;
+}
+
+void adjustVolume(int delta) {
+    volume += delta;
+    if (volume < 0) volume = 0;
+    if (volume > MaxVolume) volume = MaxVolume;
+    gain = pgm_read_word(&gains[volume]);
+}
+
+namespace {
 uint8_t ringStorage[StreamBufferBytes];
 Mp3Ring ring;
 StreamBody body;
@@ -408,6 +452,10 @@ struct Decoder {
                 if (block == blocks) {
                     return;
                 }
+                if (subbandFilter.active) {
+                    for (int ch = 0; ch < MAD_NCHANNELS(&frame.header); ++ch)
+                        subbandFilter.apply(frame.sbsample[ch][block]);
+                }
                 mad_synth_frame_onens(&synth, &frame, block++);
                 sample = 0;
             }
@@ -417,7 +465,7 @@ struct Decoder {
                 pair[0] = pcm.samples[0][sample];
                 pair[1] = pcm.samples[pcm.channels == 1 ? 0 : 1][sample];
             }
-            if (!clock.write(output, pair[0], pair[1], measurements.pairs)) {
+            if (!clock.write(output, scaleSample(pair[0]), scaleSample(pair[1]), measurements.pairs)) {
                 return;
             }
             if (sample == 0) {
@@ -726,7 +774,7 @@ void playChannelTest() {
             const unsigned sample = position % slot;
             if (sample < duration) {
                 // Advance by 1, 2 or 4 table entries for 500, 1000 and 2000 Hz.
-                pair[channel] = sineSample((sample << tone) % 96);
+                pair[channel] = scaleSample(sineSample((sample << tone) % 96));
             }
         }
         if (!output.ConsumeSample(pair)) {

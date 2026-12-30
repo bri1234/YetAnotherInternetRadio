@@ -17,6 +17,15 @@
 Station station{};
 uint8_t stationCount, stationNumber;
 bool english, storageOK;
+Equalizer equalizer{};
+uint8_t buttonMap = DefaultButtons;
+
+bool validButtonMap(uint8_t map) {
+    unsigned seen = 0;
+    for (unsigned i = 0; i < 8; i += 2) seen |= 1U << ((map >> i) & 3);
+    return seen == 15;
+}
+
 ListState listState;
 namespace {
 // 4 MiB NodeMCU, eagle.flash.4m2m.ld. Keep the sketch, OTA, EEPROM and SDK sectors clear.
@@ -24,7 +33,7 @@ constexpr uint32_t Sector = 4096, Slot = 6 * Sector, Base = 0x210000;
 constexpr uint32_t Prefs = Base + 2 * Slot;
 constexpr uint32_t Magic = 0x31524159; // YAR1, little endian
 struct Header { uint32_t magic, generation, length, crc; };
-struct Preference { uint32_t generation, key, language, crc; };
+struct Preference { uint32_t generation, key, settings, crc; };
 static_assert(sizeof(Header) == 16 && sizeof(Preference) == 16);
 static_assert(MaxLine * MaxStations + sizeof(Header) <= Slot);
 static_assert(Base >= 0x200000 && Prefs + 2 * Sector <= 0x3fa000);
@@ -70,6 +79,7 @@ uint16_t offsets[MaxStations];
 bool validLine(const char *line);
 uint32_t lastSaved;
 bool dirty;
+uint16_t savedEq;
 uint32_t changedAt;
 
 /// Hash a stream URL so the selection survives a change in list order.
@@ -87,34 +97,44 @@ uint32_t identity(const char *url) {
 // Append one record per change. Erase only the other sector when rotating.
 bool loadPreferences() {
     prefAddress = prefGeneration = lastSaved = 0;
+    equalizer = {};
     english = false;
+    buttonMap = DefaultButtons;
     for (uint32_t addr = Prefs; addr < Prefs + 2 * Sector; addr += sizeof(Preference)) {
         Preference record;
         if (!readBytes(addr, &record, sizeof(record))) return false;
-        if (record.language <= 1 && record.crc == ~update(~0U, &record, 12) &&
+        Equalizer eq;
+        if (!eq.unpack(record.settings >> 9)) continue;
+        uint8_t map = record.settings >> 1;
+        if ((!map || validButtonMap(map)) && record.crc == ~update(~0U, &record, 12) &&
             (!prefAddress || newer(record.generation, prefGeneration))) {
             prefAddress = addr;
             prefGeneration = record.generation;
             lastSaved = record.key;
-            english = record.language;
+            equalizer = eq;
+            english = record.settings & 1;
+            buttonMap = map ? map : DefaultButtons;
         }
     }
     return true;
 }
 
-bool savePreferences(uint32_t key, bool en) {
+bool savePreferences(uint32_t key, bool en, uint8_t map) {
     uint32_t addr = prefAddress ? prefAddress + sizeof(Preference) : Prefs;
     while (addr % Sector) {
         Preference probe;
         if (!readBytes(addr, &probe, sizeof(probe))) return false;
-        if ((probe.generation & probe.key & probe.language & probe.crc) == ~0U) break;
+        if ((probe.generation & probe.key & probe.settings & probe.crc) == ~0U) break;
         addr += sizeof(probe);  // skip a torn write
     }
     if (addr == Prefs + 2 * Sector) addr = Prefs;
     if (addr % Sector == 0 && !ESP.flashEraseSector(addr / Sector)) return false;
-    Preference record{prefGeneration + 1, key, en, 0};
+    uint32_t settings = en | (uint32_t(equalizer.pack()) << 9);
+    if (map != DefaultButtons) settings |= uint32_t(map) << 1;
+    Preference record{prefGeneration + 1, key, settings, 0};
     record.crc = ~update(~0U, &record, 12);
     if (!writeRecord(addr, record)) return false;
+    savedEq = equalizer.pack();
     prefAddress = addr;
     prefGeneration = record.generation;
     return true;
@@ -242,6 +262,8 @@ void stationsBegin() {
     if (ESP.getFlashChipRealSize() < 0x400000 || !loadPreferences() ||
         !readBytes(Base, &h[0], sizeof(Header))) return;
     if (!readBytes(Base + Slot, &h[1], sizeof(Header))) return;
+    savedEq = equalizer.pack();
+    subbandFilter.configure(equalizer);
     storageOK = true;
     unsigned first = h[1].magic == Magic &&
                      (h[0].magic != Magic || newer(h[1].generation, h[0].generation));
@@ -309,11 +331,18 @@ bool StationUpload::commit() {
     return applyIndex(index, identity(station.url));
 }
 
+bool setButtonMap(uint8_t map) {
+    if (map == buttonMap) return true;
+    if (!validButtonMap(map) || !storageOK || !savePreferences(lastSaved, english, map)) return false;
+    buttonMap = map;
+    return true;
+}
+
 bool setLanguage(bool en) {
     if (en == english) {
         return true;
     }
-    if (!storageOK || !savePreferences(lastSaved, en)) return false;
+    if (!storageOK || !savePreferences(lastSaved, en, buttonMap)) return false;
     english = en;
     return true;
 }
@@ -324,13 +353,20 @@ void changeStation(int direction) {
     }
 }
 
+void setEqualizer(Equalizer value) {
+    if (value.pack() == equalizer.pack()) return;
+    equalizer = value;
+    subbandFilter.configure(value);
+    changedAt = millis();
+}
+
 void stationsLoop() {
     // Coalesce rapid button presses into a single flash write.
-    if (!storageOK || !dirty || millis() - changedAt < 3000) {
+    if (!storageOK || (!dirty && savedEq == equalizer.pack()) || millis() - changedAt < 3000) {
         return;
     }
-    uint32_t key = identity(station.url);
-    if (savePreferences(key, english)) {
+    uint32_t key = dirty ? identity(station.url) : lastSaved;
+    if (savePreferences(key, english, buttonMap)) {
         lastSaved = key;
         dirty = false;
     }

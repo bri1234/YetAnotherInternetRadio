@@ -1,8 +1,8 @@
 # Internet radio firmware
 
 The firmware follows the KISS principle. The radio plays a live stream from
-a single station list that you manage in a browser. Three buttons and the
-radio's original analog volume knob handle everyday use.
+a single station list that you manage in a browser. Four buttons control
+station selection and volume.
 
 The firmware builds successfully and has passed the PC simulations.
 See [hardware tests](#hardware-tests) for the full verification checklist.
@@ -29,7 +29,7 @@ avoid complex class hierarchies and write short comments in English.
 ## Playback
 
 The firmware uses saved Wi-Fi credentials,
-plays the stored station and enables Prev (D5), Next (D6) and mute (D7).
+plays the stored station and loads the saved button assignments.
 The selected station is saved after three seconds. The lwIP mDNS responder
 resolves `radio.local` over IPv4 and advertises the HTTP service. The firmware
 includes the web interface, first-time Wi-Fi setup and automatic time
@@ -89,13 +89,29 @@ also reports stream interruptions, which can have unrelated network causes.
 Remove the test flag and rebuild for everyday listening. The normal image
 does not run background CRC sweeps.
 
+## Equalizer
+
+Open **Equalizer** at [radio.local](http://radio.local/) to enable the three
+sliders. Changes take effect during playback and are saved after three
+seconds of inactivity. Switching off preserves the levels. **Reset** sets
+all three to 0 dB. The default is off.
+
+Each channel uses the same fixed-point gains before libmad synthesis.
+Bass covers subband 0, midrange 1–5 and treble 6–31. The boundaries are
+approximately 689 Hz and 4.13 kHz at 44.1 kHz, or 750 Hz and 4.5 kHz at
+48 kHz. Bass therefore also affects voices. Each slider spans ±12 dB in
+1 dB steps. The largest positive setting is subtracted from all three
+levels to reserve headroom. For example, +6/0/0 becomes 0/−6/−6 dB.
+The filter skips unity gains and bypasses processing when disabled or flat
+at 0 dB. The local MP3 test uses the equalizer. Direct channel tones bypass it.
+
 ## Test the audio output
 
 Start with the amplifier volume low. Open `http://radio.local/` and choose
 **Test left** or **Test right** under **Audio test**. The radio plays 500 Hz,
-1 kHz and 2 kHz on the selected channel at −20 dBFS. Each tone lasts 600 ms.
+1 kHz and 2 kHz on the selected channel at −20 dBFS before volume scaling. Each tone lasts 600 ms.
 The other channel stays silent. The test plays even when the station is muted.
-After 2.6 seconds, or when you press **Play/Pause** to end the test early,
+After 2.6 seconds, or when you press either volume button to end the test early,
 the radio reconnects to the selected station with its previous mute setting.
 
 Both channel tests feed the radio's I²S output directly. If the tone sounds distorted, check the
@@ -112,7 +128,7 @@ last test’s frame count, errors, empty DMA interrupts and DMA size (`test_*`).
 Open **Stream tests** in the radio's web interface. Keep the station and
 radio position unchanged between trials. Each button reconnects to the
 selected station and measures 30 seconds from the successful response.
-Play/Pause cancels a trial. Playback returns to normal after the test with
+Either volume button cancels a trial. Playback returns to normal after the test with
 the previous mute setting. A stream failure ends the trial and the radio
 uses its usual retry delay.
 
@@ -149,7 +165,11 @@ writes the inactive slot, verifies its contents in chunks and writes the
 length and CRC32 over the first three fields and the TSV. Startup checks
 the newest list first and falls back to the other slot on failure. An
 empty list is valid. Two 4 KiB sectors at 0x21C000 and 0x21D000 hold
-16-byte preference records with a generation, URL hash, language and CRC32.
+16-byte preference records with a generation, URL hash, settings and CRC32.
+Bit 0 of settings stores the language. Bits 1–8 store two bits per button
+in D3, D5, D6, D7 order. Zero in these eight bits selects the firmware defaults.
+Bit 9 enables the equalizer. Bits 10–24 hold three signed five-bit levels
+in bass, midrange and treble order. Older records load with the EQ off.
 The previous sector stays intact while the next one is erased.
 
 Before upgrading from LittleFS, export the list and import it in the web interface
@@ -182,7 +202,7 @@ UTF-8 BOM. It checks all 1 to 50 entries before replacing the list.
 
 ## Set up Wi-Fi
 
-Hold Prev and Next (D5 + D6) during power-up, or start with no saved network.
+Hold D5 + D6 during power-up, or start with no saved network.
 Connect to `Radio-Setup` using the random password shown on the OLED or
 printed on serial TX at 115200 baud. Open [192.168.4.1](http://192.168.4.1/)
 if the portal does not open automatically. Choose one of up to seven
@@ -222,17 +242,31 @@ HTTPS URL to HTTP.
 
 ## Buttons and display
 
-| Button | Pin | Action |
+| Button | Default pin | Action |
 |---|---|---|
-| Prev | D5 (GPIO14) | Select the previous station |
-| Next | D6 (GPIO12) | Select the next station |
-| Play/Pause | D7 (GPIO13) | Mute or unmute audio while the live stream continues |
+| Prev | D3 (GPIO0) | Select the previous station |
+| Next | D7 (GPIO13) | Select the next station |
+| Quieter | D5 (GPIO14) | Decrease volume |
+| Louder | D6 (GPIO12) | Increase volume |
+| Both volume buttons | D5 + D6 | Toggle mute during live playback |
+
+Open **Button assignments** in the web interface to change the controls.
+Selecting a function swaps it with the previous assignment. Choose **Save**
+to apply the changes immediately, or **Default assignments** and then **Save**
+to restore the table above. Mute follows the two volume buttons.
+Wi-Fi setup always uses D5 + D6 at power-on. Leave D3 released during reset.
 
 Station selection wraps around in both directions. Each button connects
 its input to GND when pressed. The firmware uses `INPUT_PULLUP`, samples
 the inputs every 10 ms and accepts a change after 30 ms of stable input.
-Each press triggers one action. Release the startup buttons before using
-the playback controls.
+Release D3 at power-on and reset. GPIO0 low selects the serial bootloader.
+Release all startup buttons before using the playback controls.
+
+A tap changes volume by 1 dB on release. Holding either volume button
+starts repeating after 450 ms, then every 120 ms. Levels 1–60 span −59 to
+0 dB. Level 0 silences all audio. The OLED shows the digital gain during
+live playback. A single volume adjustment clears live mute. Station changes
+retain volume and each reboot starts at −30 dB.
 
 The [SSD1315 driver](src/ssd1315.cpp) probes both addresses at startup.
 The serial log reports the detected address or 0x00 if no panel responds.
@@ -257,7 +291,7 @@ See the [schematic](../Schematics/InternetRadio.pdf) for the full pinout.
 | [network.cpp](src/network.cpp), [setup_portal.cpp](src/setup_portal.cpp) | Smartphone setup portal, DHCP, mDNS and clock synchronization |
 | [audio.cpp](src/audio.cpp), [stream.h](src/stream.h), [stream_tcp.h](src/stream_tcp.h) | Raw TCP, HTTP, ICY metadata, MP3 ring buffer, decoder and I²S |
 | [buttons.cpp](src/buttons.cpp), [display.cpp](src/display.cpp) | Buttons and OLED with four lines of 21 characters each |
-| [stations.cpp](src/stations.cpp) | Flash slots for stations and a journal for selection and language |
+| [stations.cpp](src/stations.cpp) | Flash slots for stations and a journal for station selection, language and buttons |
 | [webserver.cpp](src/webserver.cpp), [index.html](web/index.html) | HTTP requests and browser interface |
 | [embed.py](embed.py) | Compress the web interface, exclude the duplicate decoder and check available IRAM |
 
@@ -385,7 +419,7 @@ the switch and rebuild for normal playback.
 
 ## Build and simulation results
 
-The SSD1315 build uses 76,200 of 81,920 bytes of static RAM and 428,391 of
+The SSD1315 build uses 76,256 of 81,920 bytes of static RAM and 432,143 of
 1,044,464 bytes of program space. The decoder uses 20,480 of the 21,504
 bytes of spare IRAM.
 

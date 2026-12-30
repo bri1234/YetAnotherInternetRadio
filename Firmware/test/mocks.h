@@ -23,7 +23,7 @@ inline void radioReport(const char *, ...) {}
 using PGM_P = const char *;
 #define pgm_read_word(p) (*(p))
 using __FlashStringHelper = char;
-inline constexpr int D5 = 0, D6 = 1, D7 = 2, INPUT_PULLUP = 0;
+inline constexpr int D5 = 0, D6 = 1, D7 = 2, D3 = 3, INPUT_PULLUP = 0;
 inline unsigned pressed;
 inline void pinMode(int, int) {}
 inline int digitalRead(int pin) { return !(pressed & (1U << pin)); }
@@ -131,6 +131,7 @@ inline int mad_frame_decode(mad_frame *f, mad_stream *s) {
     s->next_frame += 384;
     return 0;
 }
+#define MAD_NCHANNELS(h) 2
 #define MAD_NSBSAMPLES(h) 1
 inline void mad_synth_frame_onens(mad_synth *s, mad_frame *, unsigned) {
     s->pcm.length = 1;

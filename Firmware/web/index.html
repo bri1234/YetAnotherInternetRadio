@@ -113,12 +113,19 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         justify-content: space-between;
         margin: 44px 0 20px;
       }
-      #trials {
+      details {
         padding: 18px 0;
         border-bottom: 1px solid var(--edge);
         font-size: 14px;
       }
-      #trials summary { cursor: pointer; font-size: 18px; font-weight: 650; }
+      details summary { cursor: pointer; font-size: 18px; font-weight: 650; }
+      #eq input { padding: 0; accent-color: var(--accent); margin: 0; }
+      #eqOn { width: 20px; height: 20px; vertical-align: middle; }
+      #eq .band { display: grid; grid-template-columns: 58px minmax(0,1fr) 56px; gap: 8px; align-items: center; }
+      #eq output { text-align: right; font-variant-numeric: tabular-nums; }
+      #eqError { color: var(--accent); }
+      #pins { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 12px; }
+      #pins select { width: 100%; margin-top: 6px; }
       #results { display: grid; grid-template-columns: repeat(auto-fit,minmax(240px,1fr)); gap: 8px; }
       #results article { padding: 12px; border-radius: 9px; background: white; margin-top: 12px; }
       #results article div { display: flex; justify-content: space-between; gap: 6px; }
@@ -350,6 +357,14 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           <button id="right" data-t="testRight" disabled></button>
         </div>
       </section>
+      <details id="eq">
+        <summary>Equalizer</summary>
+        <label><input id="eqOn" type="checkbox" disabled /> <span data-t="eqOn"></span></label>
+        <div id="bands"></div>
+        <p data-t="eqHint"></p>
+        <button id="eqReset" data-t="eqReset" disabled></button>
+        <div id="eqError" role="alert"></div>
+      </details>
       <details id="trials">
         <summary data-t="trials"></summary>
         <p data-t="trialHint"></p>
@@ -361,6 +376,16 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         </div>
         <div id="trialError" role="alert"></div>
         <div id="results" aria-live="polite"></div>
+      </details>
+      <details id="buttons">
+        <summary data-t="buttons"></summary>
+        <div id="pins"></div>
+        <p data-t="buttonHint"></p>
+        <div class="channels">
+          <button id="resetButtons" data-t="defaults" disabled></button>
+          <button id="saveButtons" class="primary" data-t="save" disabled></button>
+        </div>
+        <div id="buttonStatus" role="status"></div>
       </details>
       <div class="heading">
         <div>
@@ -408,6 +433,14 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       const byId = (id) => document.getElementById(id);
       const words = {
         de: {
+          eqOn: "Equalizer aktiv",
+          bass: "Tiefen", middle: "Mitten", treble: "Höhen",
+          eqReset: "Zurücksetzen",
+          eqHint: "±12 dB pro Band. Bei Anhebung sinkt der Gesamtpegel automatisch. Änderungen werden nach 3 Sekunden gespeichert.",
+          buttons: "Tastenbelegung",
+          actions: ["Vorheriger Sender", "Nächster Sender", "Lauter", "Leiser"],
+          defaults: "Standardbelegung",
+          buttonHint: "Die Funktionen tauschen automatisch die Plätze. Beide Lautstärketasten zusammen schalten den Ton aus oder ein. Für die WLAN-Einrichtung beim Einschalten weiterhin D5 und D6 drücken und D3 loslassen.",
           test: "Audiotest",
           trials: "Stream testen · je 30 Sekunden",
           trialHint: "Der erste Test misst den Empfang ohne Ton. Die anderen spielen den aktuellen Sender mit verschiedenen I²S-Puffern ab. Der letzte gibt dem WLAN zusätzlich Zeit. Play/Pause am Radio bricht ab. Für 128 kbit/s sind 16.000 B/s nötig.",
@@ -451,6 +484,14 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           invalid: "Name bis 64 Byte, HTTP(S)-Adresse bis 384 Byte.",
         },
         en: {
+          eqOn: "Enable equalizer",
+          bass: "Bass", middle: "Midrange", treble: "Treble",
+          eqReset: "Reset",
+          eqHint: "±12 dB per band. Boosting a band automatically lowers the overall level. Changes are saved after 3 seconds.",
+          buttons: "Button assignments",
+          actions: ["Previous station", "Next station", "Louder", "Quieter"],
+          defaults: "Default assignments",
+          buttonHint: "Functions swap automatically. Press both volume buttons to toggle mute. For Wi-Fi setup, always hold D5 and D6 at power-on and leave D3 released.",
           test: "Audio test",
           trials: "Stream tests · 30 seconds each",
           trialHint: "The first test measures reception without sound. The others play the current station with different I²S buffers. The last gives Wi-Fi extra time. Press Play/Pause on the radio to stop. A 128 kbit/s stream needs 16,000 B/s.",
@@ -627,8 +668,92 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
       byId("mp3").onclick = () => testChannel("mp3");
       byId("right").onclick = () => testChannel("right");
 
+      const defaults = "0321";
+      const eqOn = byId("eqOn");
+      const bands = ["bass", "middle", "treble"].map(name => {
+        const label = document.createElement("label");
+        label.className = "band";
+        label.innerHTML = '<span data-t="' + name + '"></span>' +
+          '<input type="range" min="-12" max="12" value="0" disabled /><output></output>';
+        byId("bands").append(label);
+        return label.querySelector("input");
+      });
+      function renderEq() {
+        eqOn.disabled = !ready || busy;
+        byId("eqReset").disabled = eqOn.disabled || !eqOn.checked;
+        for (const slider of bands) {
+          slider.disabled = eqOn.disabled || !eqOn.checked;
+          const db = (slider.valueAsNumber > 0 ? "+" : "") + slider.value + " dB";
+          slider.nextElementSibling.value = db;
+          slider.setAttribute("aria-valuetext", db);
+        }
+      }
+
+      // Keep at most one request in flight and send the latest slider position next.
+      let eqSending = false, eqPending = false;
+      async function changeEq() {
+        renderEq();
+        eqPending = true;
+        if (eqSending) return;
+        eqSending = true;
+        do {
+          eqPending = false;
+          const levels = bands.map(x => String(x.valueAsNumber + 12).padStart(2, "0"));
+          try {
+            const res = await fetch("/eq/" + Number(eqOn.checked) + "/" + levels.join("/"),
+              { method: "POST", headers: { "X-Radio": "1" } });
+            if (!res.ok) throw Error();
+            byId("eqError").textContent = "";
+          } catch {
+            byId("eqError").textContent = translate("error");
+          }
+        } while (eqPending);
+        eqSending = false;
+      }
+      eqOn.onchange = changeEq;
+      for (const slider of bands) slider.oninput = changeEq;
+      byId("eqReset").onclick = () => {
+        bands.forEach(x => x.value = 0);
+        changeEq();
+      };
+
+      let savedButtons = defaults, assignments = [...defaults], buttonStatus = "";
+      const pins = ["D3", "D5", "D6", "D7"].map((pin, i) => {
+        const label = document.createElement("label");
+        const select = document.createElement("select");
+        label.append(pin, select);
+        byId("pins").append(label);
+        select.onchange = () => {
+          const other = assignments.indexOf(select.value);
+          assignments[other] = assignments[i];
+          assignments[i] = select.value;
+          buttonStatus = "";
+          renderButtons();
+        };
+        return select;
+      });
+
+      function renderButtons() {
+        pins.forEach((select, i) => {
+          select.replaceChildren(...translate("actions").map((name, j) => new Option(name, j)));
+          select.value = assignments[i];
+          select.disabled = !ready || busy;
+        });
+        byId("resetButtons").disabled = !ready || busy || assignments.join("") === defaults;
+        byId("saveButtons").disabled = !ready || busy || assignments.join("") === savedButtons;
+        byId("buttonStatus").textContent = buttonStatus ? translate(buttonStatus) : "";
+      }
+      byId("resetButtons").onclick = () => {
+        assignments = [...defaults];
+        buttonStatus = "";
+        renderButtons();
+      };
+      byId("saveButtons").onclick = () => post("/buttons/" + assignments.join(""));
+
       /** Refresh the labels, station rows and enabled controls from the editor state. */
       function render() {
+        renderEq();
+        renderButtons();
         showResults();
         updateTestButtons();
         document.documentElement.lang = lang;
@@ -796,14 +921,21 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
         changed();
       };
 
-      /** Save the list or language through the radio and show the result. */
+      /** Save the list or settings through the radio and show the result. */
       async function post(path, body = "") {
+        const buttons = path.startsWith("/buttons/");
+        if (buttons) buttonStatus = "";
         busy = true;
         render();
         try {
           const res = await fetch(path, { method: "POST", headers: { "X-Radio": "1" }, body });
           if (!res.ok) {
             throw Error();
+          }
+          if (buttons) {
+            savedButtons = assignments.join("");
+            buttonStatus = "ok";
+            return;
           }
           if (path === "/stations") {
             dirty = false;
@@ -812,7 +944,8 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
           }
           showStatus(dirty ? "dirty" : "ok");
         } catch {
-          showStatus("error", true);
+          if (buttons) buttonStatus = "error";
+          else showStatus("error", true);
         } finally {
           busy = false;
           render();
@@ -825,7 +958,7 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
 
       // Ask before leaving the page with unsaved edits.
       window.onbeforeunload = (e) => {
-        if (dirty) {
+        if (dirty || assignments.join("") !== savedButtons) {
           e.preventDefault();
           e.returnValue = "";
         }
@@ -838,6 +971,11 @@ or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE for the full text.
             throw Error();
           }
           lang = res.headers.get("Content-Language") === "en" ? "en" : "de";
+          const eq = (res.headers.get("X-Radio-EQ") || "0,0,0,0").split(",");
+          eqOn.checked = eq[0] === "1";
+          bands.forEach((x, i) => x.value = eq[i + 1]);
+          savedButtons = res.headers.get("X-Radio-Buttons") || defaults;
+          assignments = [...savedButtons];
           rows = (await res.text())
             .split("\n")
             .filter(Boolean)

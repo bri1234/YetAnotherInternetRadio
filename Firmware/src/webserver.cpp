@@ -49,11 +49,15 @@ enum class Route {
     TestRight,
     TestMp3,
     TestStatus,
+    Eq,
+    Buttons,
     German,
     English
 };
 Route route;
 StreamTest requestedTest;
+uint8_t requestedButtons;
+Equalizer requestedEq;
 Stage stage;
 uint32_t activity, started;
 size_t headerBytes;
@@ -118,6 +122,30 @@ void parseLine() {
             route = Route::TestMp3;
         } else if (!strncmp_P(line, PSTR("GET /audio-test HTTP/"), 21)) {
             route = Route::TestStatus;
+        } else if (!strncmp_P(line, PSTR("POST /eq/"), 9)) {
+            // /eq/1/00/12/24 = enabled, -12/0/+12 dB.
+            if (line[9] != '0' && line[9] != '1') return reply(400);
+            requestedEq.enabled = line[9] == '1';
+            const char *p = line + 10;
+            for (auto &db : requestedEq.db) {
+                if (*p != '/' || p[1] < '0' || p[1] > '2' || p[2] < '0' || p[2] > '9')
+                    return reply(400);
+                db = 10 * (p[1] - '0') + (p[2] - '0') - 12;
+                if (db > 12) return reply(400);
+                p += 3;
+            }
+            if (strncmp_P(p, PSTR(" HTTP/"), 6)) return reply(400);
+            route = Route::Eq;
+        } else if (!strncmp_P(line, PSTR("POST /buttons/"), 14)) {
+            requestedButtons = 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                char digit = line[14 + i];
+                if (digit < '0' || digit > '3') return reply(400);
+                requestedButtons |= (digit - '0') << (2 * i);
+            }
+            if (strncmp_P(line + 18, PSTR(" HTTP/"), 6) || !validButtonMap(requestedButtons))
+                return reply(400);
+            route = Route::Buttons;
         } else if (!strncmp_P(line, PSTR("POST /de HTTP/"), 14)) {
             route = Route::German;
         } else if (!strncmp_P(line, PSTR("POST /en HTTP/"), 14)) {
@@ -174,6 +202,11 @@ void parseLine() {
         reply(startChannelTest(channel) ? 204 : 500);
     } else if (!storageOK) {
         reply(500);
+    } else if (route == Route::Eq) {
+        setEqualizer(requestedEq);
+        reply(204);
+    } else if (route == Route::Buttons) {
+        reply(setButtonMap(requestedButtons) ? 204 : 500);
     } else if (route == Route::Stations) {
         if (listState == ListState::Damaged) {
             return reply(204);
@@ -322,14 +355,24 @@ void sendStep() {
                   : playback == Playback::TestLeft ? "X-Radio-Channel: left\r\n"
                                                    : "X-Radio-Channel: right\r\n";
         }
+        char buttons[] = "X-Radio-Buttons: 0000\r\n";
+        if (route == Route::Stations) {
+            for (unsigned i = 0; i < 4; ++i)
+                buttons[sizeof("X-Radio-Buttons: ") - 1 + i] += (buttonMap >> (2 * i)) & 3;
+        }
+        char eq[32] = {};
+        if (route == Route::Stations)
+            snprintf_P(eq, sizeof(eq), PSTR("X-Radio-EQ: %d,%d,%d,%d\r\n"),
+                       equalizer.enabled, equalizer.db[0], equalizer.db[1], equalizer.db[2]);
         char length[32] = {};
         if (!report && response != 204)
             snprintf_P(length, sizeof(length), PSTR("Content-Length: %u\r\n"), unsigned(remaining));
         int n = snprintf_P(line, sizeof(line),
             PSTR("HTTP/1.1 %d %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
                  "X-Content-Type-Options: nosniff\r\nContent-Language: %s\r\n"
-                 "%sContent-Type: %s\r\n%s\r\n"),
+                 "%s%s%sContent-Type: %s\r\n%s\r\n"),
             response, response < 300 ? "OK" : "Error", english ? "en" : "de", extra,
+            route == Route::Stations ? buttons : "", eq,
             html ? "text/html; charset=utf-8\r\nContent-Encoding: gzip" : "text/plain; charset=utf-8",
             length);
         if (n <= 0 || size_t(n) >= sizeof(line)) return client.close(true);

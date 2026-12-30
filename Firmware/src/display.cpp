@@ -108,7 +108,7 @@ const __FlashStringHelper *label() {
     }
     switch (playback) {
     case Playback::Playing:
-        return muted ? TR("Stumm", "Muted") : F("Live");
+        return (muted || !volumeLevel()) ? TR("Stumm", "Muted") : F("Live");
     case Playback::Buffering:
         return TR("Laden", "Buffering");
     case Playback::Retry:
@@ -133,6 +133,11 @@ void redraw(uint32_t now) {
         prefix = snprintf_P(status, sizeof(status), PSTR("%02u/%02u "), stationNumber, stationCount);
     strncpy_P(status + prefix, reinterpret_cast<PGM_P>(state), sizeof(status) - prefix - 1);
     status[sizeof(status) - 1] = 0;
+    if (!showIP && playback == Playback::Playing && !muted && volumeLevel() &&
+        activeStreamTest() == StreamTest::Off && online && stationCount && storageOK) {
+        snprintf_P(status + prefix, sizeof(status) - prefix, PSTR("Live %d dB"),
+                   volumeLevel() - MaxVolume);
+    }
     static uint32_t sampled;
     static int level = -1;
     if (!online || level < 0 || now - sampled >= 1000) {

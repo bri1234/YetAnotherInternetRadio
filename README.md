@@ -12,17 +12,29 @@ amplifier, which drives the speakers.
 - **0.96-inch SSD1315 OLED** — four-pin display for station and playback information.
   The NodeMCU communicates with the OLED over software I²C on D1 (SCL) and D2 (SDA).
 - **PCM5102A I²S DAC module** — stereo line-level audio for the AUX input
-- **Three existing buttons** — Prev, Next and Play/Pause
+- **Four buttons** — Prev, Next, Quieter and Louder
 
 ## Controls
 
 The web interface manages a single list of up to 50 MP3 stations.
 
-| Button | NodeMCU | Action |
+| Button | Default NodeMCU pin | Action |
 |---|---|---|
-| Prev | D5 (GPIO14) | Select the previous station |
-| Next | D6 (GPIO12) | Select the next station |
-| Play/Pause | D7 (GPIO13) | Mute or unmute live audio |
+| Prev | D3 (GPIO0) | Select the previous station |
+| Next | D7 (GPIO13) | Select the next station |
+| Quieter | D5 (GPIO14) | Decrease volume |
+| Louder | D6 (GPIO12) | Increase volume |
+| Both volume buttons | D5 + D6 | Toggle mute during live playback |
+
+Open **Button assignments** in the web interface to change the controls.
+Selecting a function swaps it with the previous assignment. Choose **Save**
+to apply the changes immediately, or **Default assignments** and then **Save**
+to restore the table above. Mute follows the two volume buttons.
+Wi-Fi setup always uses D5 + D6 at power-on. Leave D3 released during reset.
+
+Open **[Equalizer](Firmware/README.md#equalizer)** in the web interface to
+adjust bass, midrange and treble by up to ±12 dB. Switching it off keeps
+your slider settings for the next time you enable it.
 
 ## Wiring
 
@@ -32,18 +44,28 @@ See the [A4 schematic (PDF)](Schematics/InternetRadio.pdf),
 
 - **Power** — Connect 5 V to both VIN pins and share ground with AUX.
   Power the OLED from NodeMCU 3V3.
-- **OLED** — Fit R1 and R2 (4.7 kΩ each) only if the display lacks I²C pull-ups.
+- **OLED** — Fit both 4.7 kΩ pull-ups to 3.3 V, R1 on SCL and R2 on SDA.
+  This OLED module has no built-in I²C pull-ups.
 - **DAC** — On the back, set H1L (FLT), H2L (DEMP) and H4L (FMT) to LOW
   and H3L (XSMT) to HIGH. Close the SCK–GND solder bridge on the front.
   Leave all five header pins unwired.
 - **Audio** — RX (GPIO3) carries [I²S data](https://github.com/earlephilhower/ESP8266Audio#i2s-dacs) to DIN.
-- **Buttons** — Wire the three normally open switches to GND and use
-  `INPUT_PULLUP` on D5, D6 and D7. Leave Stop, Repeat and Program unwired.
+- **Buttons** — Wire the four normally open switches to GND and use
+  `INPUT_PULLUP` on D3, D5, D6 and D7. Release D3 at power-on and reset
+  to avoid entering the ESP8266 serial bootloader.
 
 ### Optional PAM8403 amplifier
 
 To drive passive speakers without using the radio's AUX input, connect the
-PCM5102A line outputs to the inputs of a 5 V PAM8403 stereo amplifier module.
+PCM5102A line outputs to a 5 V PAM8403 module through a fixed attenuator.
+For each channel, connect 12 kΩ from the DAC output to the module input
+and 1 kΩ from that input to signal ground. Share signal ground with the DAC.
+This reduces 2.1 V RMS to about 0.16 V RMS at full scale before input loading.
+At the [PAM8403 maximum gain of 24 dB](https://www.mouser.com/datasheet/2/115/PAM8403-2998553.pdf#page=7),
+that gives about 2.55 V RMS across the speaker. Start at the default −30 dB
+and adjust in 1 dB steps. Hold either volume button to repeat.
+Fit C1 (100 µF, rated at least 10 V) directly at the PAM8403 power pads
+with short leads. Connect its positive lead to +5 V and its negative lead to GND.
 Connect each 4 Ω or 8 Ω speaker directly across its channel's output terminals
 (`L+` and `L−` or `R+` and `R−`). Keep the two negative outputs separate
 from each other and from ground.
@@ -58,7 +80,7 @@ pio run -e nodemcuv2
 ```
 
 The default playback profile uses saved credentials and stations. Prev, Next,
-Play/Pause, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
+volume control, Wi-Fi setup and the web interface at [radio.local](http://radio.local/) are active.
 The clock synchronizes automatically via NTP after Wi-Fi connects.
 The OLED shows the setup key during provisioning and playback information
 during regular use. The [SSD1315 driver](Firmware/src/ssd1315.cpp) writes
@@ -71,7 +93,7 @@ to transfer the list, backup and preferences. Normal program uploads preserve
 the new data area.
 
 On first boot, connect to `Radio-Setup` using the temporary password on the OLED or serial TX (115200 baud).
-Hold Prev and Next together
+Hold D5 and D6 together
 at power-on to reopen setup. Once connected, open [radio.local](http://radio.local/)
 or the IP address printed over serial to add direct MP3 stream URLs and select German
 or English.

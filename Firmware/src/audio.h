@@ -32,6 +32,9 @@ enum class Playback {
 
 extern Playback playback;
 extern bool muted;
+constexpr int MaxVolume = 60;
+int volumeLevel();
+void adjustVolume(int delta);
 extern char title[161];
 extern uint32_t underruns;
 constexpr size_t StreamBufferBytes = 16384;

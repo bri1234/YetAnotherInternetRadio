@@ -8,7 +8,7 @@ Ziel ist ein vorhersehbarer RAM-Bedarf. Nach der Initialisierung soll der Anwend
 
 ## Aktuelle Speicheraufteilung
 
-Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den gespeicherten Sender über HTTP ab. D5 und D6 wechseln den Sender. D7 schaltet den Ton aus und wieder ein. Die Auswahl wird nach drei Sekunden gespeichert. Der mDNS-Responder von lwIP beantwortet IPv4-Anfragen für `radio.local`. Der Webserver und die WLAN-Einrichtung sind aktiv. Das OLED zeigt beim Einrichten das temporäre Passwort an, danach die IP-Adresse und die Wiedergabedaten. Die Uhr wird nach dem Verbindungsaufbau per SNTP auf UTC gestellt. D5 und D6 zusammen öffnen beim Einschalten die WLAN-Einrichtung. D6 allein startet den normalen Radiobetrieb.
+Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den gespeicherten Sender über HTTP ab. Standardmäßig wählt D3 den vorherigen und D7 den nächsten Sender. D5 regelt leiser, D6 lauter. Die Belegung lässt sich im Webinterface ändern. Beide Lautstärketasten zusammen schalten den Ton aus und wieder ein. Die Senderauswahl wird nach drei Sekunden gespeichert. Der mDNS-Responder von lwIP beantwortet IPv4-Anfragen für `radio.local`. Der Webserver und die WLAN-Einrichtung sind aktiv. Das OLED zeigt beim Einrichten das temporäre Passwort an, danach die IP-Adresse und die Wiedergabedaten. Die Uhr wird nach dem Verbindungsaufbau per SNTP auf UTC gestellt. D5 und D6 zusammen öffnen beim Einschalten die WLAN-Einrichtung. D6 allein startet den normalen Radiobetrieb.
 
 | Speicher | Standardbuild mit OLED |
 |---|---:|
@@ -22,7 +22,7 @@ Der USB-Upload ersetzt nur den Programmbereich. Der normale Build spielt den ges
 
 Der [SSD1315-Treiber](src/ssd1315.cpp) nutzt den Bildspeicher des Displays. Die [Schrift](src/oled_font.h) belegt 510 Byte Flash. Der ESP speichert vier Zeilen mit je 21 Zeichencodes. Pro Durchlauf überträgt er höchstens drei halbe Zeichen (18 Pixelbytes auf dem Stack). Software-I²C auf D1 und D2 kommt ohne Wire und U8g2 aus. Gegenüber dem bisherigen Standardbuild mit OLED nur während der Einrichtung sinkt der statische DRAM-Bedarf um 504 Byte.
 
-Der Build für NodeMCU mit 160 MHz belegt 76.200 von 81.920 Byte DRAM (93,0 %). Von 21.504 Byte freiem IRAM bleiben nach dem Decoder noch 1.024 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 28 Byte DRAM für die abweichende Verbindung und die Testadresse.
+Der Build für NodeMCU mit 160 MHz belegt 76.256 von 81.920 Byte DRAM (93,1 %). Von 21.504 Byte freiem IRAM bleiben nach dem Decoder noch 1.024 Byte. Im Linker-Map ist das lokale Archiv `lwip/liblwip_src.a` enthalten. Die beiden größten festen DRAM-Puffer sind der MP3-Ring und die DMA-Daten. Der USB-Testaufbau benötigt weitere 28 Byte DRAM für die abweichende Verbindung und die Testadresse.
 
 Bei 128 kbit/s werden 16.000 Byte pro Sekunde benötigt. Der MP3-Ring fasst 1.024 ms, der TCP-FIFO zusätzlich bis zu 273,75 ms. Die tatsächliche Reserve hängt vom Füllstand, der HTTP-Rahmung und den Framegrenzen ab. Für 48 kHz und 128 kbit/s benötigt libmad zum Start eines Frames mindestens 384 + 8 Byte. Bei einem blockierten Prozessor helfen nur die bereits dekodierten Samples im DMA.
 

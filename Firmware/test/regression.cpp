@@ -59,7 +59,7 @@ string post(const string &rows) {
            std::to_string(rows.size()) + "\r\n\r\n" + rows;
 }
 
-// Exercise the actual debouncer using the mocked active-low D5/D6/D7 pins.
+// Exercise the actual debouncer using the mocked active-low D5/D6/D7/D3 pins.
 void pollKeys(unsigned mask, unsigned ticks = 4) {
     pressed = mask;
     while (ticks--) {
@@ -70,28 +70,43 @@ void pollKeys(unsigned mask, unsigned ticks = 4) {
 
 void playbackButtonTests() {
     assert(stationCount == 2 && stationNumber == 1 && !muted);
-    pollKeys(2); // held during startup
+    pollKeys(1 << D7); // held during startup
     assert(stationNumber == 1);
     pollKeys(0);
-    pollKeys(1, 2); // bounce
+    pollKeys(1 << D3, 2); // bounce
     pollKeys(0);
     assert(stationNumber == 1);
-    pollKeys(1, 12); // previous wraps once, even when held
+    pollKeys(1 << D3, 12); // previous wraps once, even when held
     assert(stationNumber == 2);
     pollKeys(0);
-    pollKeys(2);
+    pollKeys(1 << D7);
     assert(stationNumber == 1);
     pollKeys(0);
-    pollKeys(4, 12);
-    assert(muted);
+    assert(volumeLevel() == 30);
+    pollKeys(1 << D6, 12);
     pollKeys(0);
-    pollKeys(4);
+    assert(volumeLevel() == 31);
+    pollKeys(1 << D5, 73);
+    assert(volumeLevel() == 28);
+    pollKeys(0);
+    pollKeys(1 << D6, 1000);
+    assert(volumeLevel() == MaxVolume);
+    pollKeys(0);
+    pollKeys(1 << D5, 1000);
+    assert(volumeLevel() == 0);
+    pollKeys(0);
+    adjustVolume(30);
+    pollKeys(1 << D5);
+    pollKeys((1 << D5) | (1 << D6));
+    assert(muted && volumeLevel() == 30);
+    pollKeys(0);
+    pollKeys((1 << D5) | (1 << D6));
     assert(!muted);
     pollKeys(0);
-    pollKeys(3);
+    pollKeys((1 << D3) | (1 << D7));
     assert(stationNumber == 1 && !muted);
     pollKeys(0);
-    pollKeys(2);
+    pollKeys(1 << D7);
     pollKeys(0);
     assert(stationNumber == 2);
 }
@@ -233,11 +248,67 @@ void storageTests() {
     assert(string(station.name) == "A");
     request(post(a + b), 204);
     playbackButtonTests();
+    const string buttons = "POST /buttons/";
+    const string headers = " HTTP/1.1\r\nX-Radio: 1\r\n\r\n";
+    request(buttons + "0231 HTTP/1.1\r\n\r\n", 403);
+    request(buttons + "0233" + headers, 400);
+    request(buttons + "0241" + headers, 400);
+    request(buttons + "023" + headers, 400);
+    assert(buttonMap == DefaultButtons);
+    request(get, 200);
+    assert(web.output.find("X-Radio-Buttons: 0321\r\n") != string::npos);
+    assert(web.output.find("X-Radio-EQ: 0,0,0,0\r\n") != string::npos);
+    const string eq = "POST /eq/";
+    request(eq + "1/24/12/00 HTTP/1.1\r\n\r\n", 403);
+    request(eq + "1/25/12/00" + headers, 400);
+    request(eq + "1/00/12" + headers, 400);
+    request(eq + "1/24/12/00" + headers, 204);
+    assert(subbandFilter.active);
+    int32_t samples[32];
+    for (auto &x : samples) x = -32768;
+    subbandFilter.apply(samples);
+    for (int i = 0; i < 32; ++i)
+        assert(samples[i] == (i == 0 ? -32768 : i < 6 ? -8231 : -2068));
+    now += 3001;
+    stationsLoop();
+    stationsBegin();
+    request(get, 200);
+    assert(web.output.find("X-Radio-EQ: 1,12,0,-12\r\n") != string::npos);
+    request(eq + "0/24/12/00" + headers, 204);
+    assert(!subbandFilter.active);
+    request(eq + "1/12/12/12" + headers, 204);
+    assert(!subbandFilter.active);
+    request(eq + "0/12/12/12" + headers, 204);
+    request(buttons + "0231" + headers, 204);
+    pollKeys(1);
+    pollKeys(0);
+    assert(volumeLevel() == 31);
+    pollKeys(2);
+    pollKeys(0);
+    assert(volumeLevel() == 30);
+    pollKeys(3);
+    assert(muted);
+    assert(buttonsBegin() == StartMode::Portal);
+    pollKeys(0);
+    pollKeys(3);
+    pollKeys(0);
+    assert(!muted);
+    pollKeys(8);
+    pollKeys(0);
+    assert(stationNumber == 1);
+    pollKeys(4);
+    pollKeys(0);
+    assert(stationNumber == 2);
     now += 3001;
     stationsLoop();
     assert(setLanguage(true));
     stationsBegin();
     assert(english && stationNumber == 2);
+    request(get, 200);
+    assert(web.output.find("X-Radio-Buttons: 0231\r\n") != string::npos);
+    request(buttons + "0321" + headers, 204);
+    stationsBegin();
+    assert(buttonMap == DefaultButtons && english && stationNumber == 2);
     request(post(b + a), 204);
     assert(stationNumber == 1 && string(station.name) == "B");
     for (int i = 0; i < 520; ++i) assert(setLanguage(!english));
@@ -498,7 +569,7 @@ void channelTests() {
         for (int i = 0; i < 3; ++i) {
             const double time = seconds - (0.2 + 0.8 * i);
             if (time >= 0 && time < 0.6) {
-                expected = 3276.7 * std::sin(2 * M_PI * (500 << i) * time);
+                expected = 3276.7 * 1036 / 32768 * std::sin(2 * M_PI * (500 << i) * time);
             }
         }
         assert(std::abs(pair[channel] - expected) < 1);
@@ -690,7 +761,7 @@ void displayTests() {
 }
 
 void startupTests() {
-    for (pressed = 0; pressed < 8; ++pressed) {
+    for (pressed = 0; pressed < 16; ++pressed) {
         const StartMode expected = pressed == 3 ? StartMode::Portal : StartMode::Normal;
         assert(buttonsBegin() == expected);
     }

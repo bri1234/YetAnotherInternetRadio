@@ -8,6 +8,8 @@ original = "Köln\thttps://radio.example/live\nJazz\thttp://example.org:8080/a\n
 saved = []
 channels = []
 trials = []
+buttons = ["0321"]
+eq = ["0,0,0,0"]
 
 
 def respond(route):
@@ -27,12 +29,21 @@ def respond(route):
     elif route.request.url.endswith("/audio-test"):
         assert route.request.method == "GET"
         route.fulfill(status=204)
+    elif "/eq/" in route.request.url:
+        assert route.request.method == "POST" and route.request.headers["x-radio"] == "1"
+        enabled, *levels = route.request.url.split("/eq/")[1].split("/")
+        eq.append(",".join([enabled] + [str(int(x)-12) for x in levels]))
+        route.fulfill(status=204)
+    elif "/buttons/" in route.request.url:
+        assert route.request.method == "POST" and route.request.headers["x-radio"] == "1"
+        buttons.append(route.request.url.split("/")[-1])
+        route.fulfill(status=204)
     elif route.request.url.endswith("/stations"):
         if route.request.method == "POST":
             saved.append(route.request.post_data_buffer)
             route.fulfill(status=204)
         else:
-            route.fulfill(body=original, content_type="text/plain; charset=utf-8")
+            route.fulfill(body=original, headers={"X-Radio-Buttons": buttons[-1], "X-Radio-EQ": eq[-1]}, content_type="text/plain; charset=utf-8")
     else:
         route.fulfill(body=html, content_type="text/html; charset=utf-8")
 
@@ -42,6 +53,39 @@ with sync_playwright() as playwright:
     page = browser.new_page(viewport={"width": 360, "height": 780})
     page.route("**/*", respond)
     page.goto("http://radio.local/")
+    page.click("#eq summary")
+    bass = page.locator("#bands input").first
+    expect(bass).to_be_disabled()
+    page.check("#eqOn")
+    with page.expect_response("**/eq/1/24/12/12"):
+        bass.press("End")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.reload()
+    page.click("#eq summary")
+    expect(bass).to_have_value("12")
+    with page.expect_response("**/eq/1/12/12/12"):
+        page.click("#eqReset")
+    with page.expect_response("**/eq/0/12/12/12"):
+        page.uncheck("#eqOn")
+    page.click("#eq summary")
+    page.click("#buttons summary")
+    pins = page.locator("#pins select")
+    for i, action in enumerate(["Vorheriger Sender", "Leiser", "Lauter", "Nächster Sender"]):
+        expect(pins.nth(i).locator("option:checked")).to_have_text(action)
+    pins.nth(0).select_option("3")
+    expect(pins.nth(1)).to_have_value("0")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.click("#saveButtons")
+    expect(page.locator("#buttonStatus")).to_have_text("Gespeichert")
+    page.reload()
+    page.click("#buttons summary")
+    expect(pins.nth(0)).to_have_value("3")
+    page.click("#resetButtons")
+    assert buttons == ["0321", "3021"]
+    page.click("#saveButtons")
+    expect(page.locator("#buttonStatus")).to_have_text("Gespeichert")
+    assert buttons[-1] == "0321" and not saved
+    page.click("#buttons summary")
     with page.expect_download() as download:
         page.click("#export")
     backup = download.value.path().read_bytes()
